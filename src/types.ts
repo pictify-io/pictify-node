@@ -144,6 +144,90 @@ export interface TemplateVariable {
 }
 
 /**
+ * Options for rendering HTML directly (without a template)
+ */
+export interface HTMLRenderOptions {
+  /** Raw HTML content to render */
+  html: string;
+  /** Optional CSS to apply */
+  css?: string;
+  /** Output format (default: png) */
+  format?: ImageFormat;
+  /** Output width in pixels (default: 1200) */
+  width?: number;
+  /** Output height in pixels (default: 630) */
+  height?: number;
+  /** Device scale factor for retina images (default: 1) */
+  deviceScaleFactor?: number;
+  /** Transparent background (PNG only) */
+  transparent?: boolean;
+  /** Quality for JPEG/WebP (1-100, default: 90) */
+  quality?: number;
+  /** Whether to return the image as a buffer instead of a URL */
+  download?: boolean;
+}
+
+/**
+ * Options for rendering a GIF animation
+ */
+export interface GIFRenderOptions {
+  /** The ID of the template to use (if using template) */
+  templateId?: string;
+  /** Raw HTML content to render (if not using template) */
+  html?: string;
+  /** Optional CSS to apply (when using html) */
+  css?: string;
+  /** Array of frame configurations */
+  frames: GIFFrame[];
+  /** Output width in pixels */
+  width?: number;
+  /** Output height in pixels */
+  height?: number;
+  /** Delay between frames in milliseconds (default: 100) */
+  delay?: number;
+  /** Number of times to loop (0 = infinite, default: 0) */
+  loop?: number;
+  /** Quality (1-100, default: 80) */
+  quality?: number;
+}
+
+/**
+ * Individual frame in a GIF animation
+ */
+export interface GIFFrame {
+  /** Variables for this frame (when using template) */
+  variables?: Record<string, unknown>;
+  /** HTML content for this frame (when using raw HTML) */
+  html?: string;
+  /** Delay for this specific frame in ms (overrides global delay) */
+  delay?: number;
+}
+
+/**
+ * Result of a GIF render operation
+ */
+export interface GIFRenderResult {
+  /** URL of the generated GIF */
+  gifUrl?: string;
+  /** GIF data as Buffer (if download was true) */
+  buffer?: Buffer;
+  /** Unique render ID */
+  renderId: string;
+  /** Width of the generated GIF */
+  width: number;
+  /** Height of the generated GIF */
+  height: number;
+  /** File size in bytes */
+  size: number;
+  /** Number of frames */
+  frameCount: number;
+  /** Total duration in milliseconds */
+  duration: number;
+  /** Time taken to render in milliseconds */
+  renderTime: number;
+}
+
+/**
  * Error codes returned by the API
  */
 export type PictifyErrorCode =
@@ -155,6 +239,8 @@ export type PictifyErrorCode =
   | 'QUOTA_EXCEEDED'
   | 'INVALID_FORMAT'
   | 'INVALID_DIMENSIONS'
+  | 'INVALID_HTML'
+  | 'INVALID_FRAMES'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
   | 'UNKNOWN_ERROR';

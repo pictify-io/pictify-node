@@ -5,6 +5,9 @@ import {
   BatchRenderOptions,
   BatchRenderResult,
   Template,
+  HTMLRenderOptions,
+  GIFRenderOptions,
+  GIFRenderResult,
 } from './types';
 import {
   PictifyError,
@@ -154,6 +157,96 @@ export class Pictify {
         format: options.format || 'png',
         width: options.width,
         height: options.height,
+      },
+    });
+
+    return response;
+  }
+
+  /**
+   * Render an image directly from HTML without using a template
+   *
+   * @param options - HTML render options
+   * @returns Render result with image URL or buffer
+   *
+   * @example
+   * ```typescript
+   * const result = await pictify.renderHtml({
+   *   html: '<div style="font-size: 48px;">Hello World</div>',
+   *   css: 'div { color: blue; }',
+   *   width: 1200,
+   *   height: 630
+   * });
+   * ```
+   */
+  async renderHtml(options: HTMLRenderOptions): Promise<RenderResult> {
+    const response = await this.request<RenderResult>('/v1/render/html', {
+      method: 'POST',
+      body: {
+        html: options.html,
+        css: options.css,
+        format: options.format || 'png',
+        width: options.width || 1200,
+        height: options.height || 630,
+        deviceScaleFactor: options.deviceScaleFactor,
+        transparent: options.transparent,
+        quality: options.quality,
+        download: options.download,
+      },
+    });
+
+    return response;
+  }
+
+  /**
+   * Render an animated GIF from a template or raw HTML
+   *
+   * @param options - GIF render options with frames
+   * @returns GIF render result with URL or buffer
+   *
+   * @example
+   * ```typescript
+   * const result = await pictify.renderGif({
+   *   templateId: 'animation-template',
+   *   frames: [
+   *     { variables: { text: 'Frame 1' } },
+   *     { variables: { text: 'Frame 2' } },
+   *     { variables: { text: 'Frame 3' } }
+   *   ],
+   *   delay: 500,
+   *   loop: 0
+   * });
+   * ```
+   */
+  async renderGif(options: GIFRenderOptions): Promise<GIFRenderResult> {
+    if (options.frames.length === 0) {
+      throw new PictifyError(
+        'At least one frame is required',
+        'INVALID_FRAMES',
+        400
+      );
+    }
+
+    if (options.frames.length > 100) {
+      throw new PictifyError(
+        'GIF cannot exceed 100 frames',
+        'INVALID_FRAMES',
+        400
+      );
+    }
+
+    const response = await this.request<GIFRenderResult>('/v1/render/gif', {
+      method: 'POST',
+      body: {
+        templateId: options.templateId,
+        html: options.html,
+        css: options.css,
+        frames: options.frames,
+        width: options.width,
+        height: options.height,
+        delay: options.delay || 100,
+        loop: options.loop ?? 0,
+        quality: options.quality,
       },
     });
 
