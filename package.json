@@ -1,0 +1,58 @@
+{
+  "name": "@pictify/sdk",
+  "version": "1.0.0",
+  "description": "Official Pictify Node.js SDK for generating images from HTML templates",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format cjs,esm --dts",
+    "dev": "tsup src/index.ts --format cjs,esm --dts --watch",
+    "test": "vitest",
+    "test:coverage": "vitest --coverage",
+    "lint": "eslint src --ext .ts",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "pictify",
+    "image-generation",
+    "html-to-image",
+    "og-image",
+    "social-cards",
+    "api",
+    "sdk"
+  ],
+  "author": "Pictify <support@pictify.io>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pictify-io/pictify-node.git"
+  },
+  "homepage": "https://pictify.io",
+  "bugs": {
+    "url": "https://github.com/pictify-io/pictify-node/issues"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "eslint": "^8.55.0",
+    "tsup": "^8.0.1",
+    "typescript": "^5.3.0",
+    "vitest": "^1.0.0"
+  },
+  "dependencies": {}
+}
