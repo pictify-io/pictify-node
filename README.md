@@ -87,12 +87,40 @@ const result = await pictify.render({
 }
 ```
 
+### Layout Variants
+
+Templates can have multiple layout variants (e.g. landscape, square, story) created via AI Resize in the Pictify editor. You can render a specific layout or multiple layouts in a single call.
+
+```typescript
+// Render a single layout variant
+const result = await pictify.render({
+  templateId: 'template-id',
+  variables: { title: 'Hello World' },
+  layout: 'twitter-post'
+});
+
+console.log(result.results[0].url);  // URL for the twitter-post variant
+
+// Render multiple layout variants at once
+const multi = await pictify.render({
+  templateId: 'template-id',
+  variables: { title: 'Hello World' },
+  layouts: ['default', 'twitter-post', 'instagram-story']
+});
+
+for (const item of multi.results) {
+  console.log(`${item.layout}: ${item.url} (${item.width}x${item.height})`);
+}
+```
+
+The render response always includes a `results` array of `RenderResultItem` objects, each containing `layout`, `url`, `width`, `height`, and `format`. For backward compatibility, `result.imageUrl` and `result.url` return the URL of the first result.
+
 ### renderBatch(options)
 
 Generate multiple images in a single request.
 
 ```typescript
-const results = await pictify.renderBatch({
+const batch = await pictify.renderBatch({
   templateId: 'template-id',
   items: [
     { variables: { title: 'Image 1' } },
@@ -102,12 +130,48 @@ const results = await pictify.renderBatch({
   format: 'png'
 });
 
-// Result
-{
-  results: [/* RenderResult[] */],
-  totalTime: 1234,
-  successCount: 3,
-  failedCount: 0
+// Each item contains a nested results array (one entry per layout)
+for (const item of batch.results) {
+  console.log(`Item ${item.index}: success=${item.success}`);
+  for (const r of item.results) {
+    console.log(`  ${r.layout} (${r.width}x${r.height}): ${r.url}`);
+  }
+}
+```
+
+#### Batch with layouts
+
+Pass `layout` for a single variant or `layouts` for multiple variants across all batch items:
+
+```typescript
+// Single layout for all batch items
+const batchSingle = await pictify.renderBatch({
+  templateId: 'template-id',
+  items: [
+    { variables: { title: 'Card 1' } },
+    { variables: { title: 'Card 2' } }
+  ],
+  layout: 'twitter-post'
+});
+
+// Multiple layouts for all batch items
+const batchMulti = await pictify.renderBatch({
+  templateId: 'template-id',
+  items: [
+    { variables: { title: 'Card 1' } },
+    { variables: { title: 'Card 2' } }
+  ],
+  layouts: ['default', 'twitter-post']
+});
+
+// Access per-item, per-layout results
+for (const item of batchMulti.results) {
+  for (const r of item.results) {
+    console.log(`Item ${item.index} / ${r.layout}: ${r.url}`);
+  }
+  for (const e of item.errors) {
+    console.log(`Item ${item.index} / ${e.layout} failed: ${e.error}`);
+  }
 }
 ```
 

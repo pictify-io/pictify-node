@@ -39,6 +39,10 @@ export interface RenderOptions {
   transparent?: boolean;
   /** Quality for JPEG/WebP (1-100, default: 90) */
   quality?: number;
+  /** Layout variant name to render (renders a single layout) */
+  layout?: string;
+  /** Array of layout variant names to render (renders multiple layouts) */
+  layouts?: string[];
 }
 
 /**
@@ -55,6 +59,10 @@ export interface BatchRenderOptions {
   width?: number;
   /** Output height for all items */
   height?: number;
+  /** Layout variant to use for all batch items. Omit for default layout. */
+  layout?: string;
+  /** Array of layout variant names to render for all batch items. */
+  layouts?: string[];
 }
 
 /**
@@ -68,9 +76,59 @@ export interface BatchItem {
 }
 
 /**
- * Result of a render operation
+ * Individual rendered item in a layout-aware render response
+ */
+export interface RenderResultItem {
+  /** Layout variant name (e.g. "landscape", "square", "story") */
+  layout: string;
+  /** Human-readable name for this variant */
+  name: string;
+  /** CDN URL of the rendered image */
+  url: string;
+  /** Width of the rendered image in pixels */
+  width: number;
+  /** Height of the rendered image in pixels */
+  height: number;
+  /** Output format */
+  format: ImageFormat;
+  /** Unique render ID for this item */
+  id: string;
+}
+
+/**
+ * Error entry returned when a specific layout fails to render
+ */
+export interface RenderErrorEntry {
+  /** Layout variant name that failed */
+  layout: string;
+  /** Error message */
+  message: string;
+}
+
+/**
+ * Result of a render operation.
+ *
+ * The API returns a layout-aware response with `results[]`.
+ * For backward compatibility, `url` returns the URL of the first result.
  */
 export interface RenderResult {
+  /** Array of successfully rendered items */
+  results: RenderResultItem[];
+  /** Array of errors for layouts that failed */
+  errors: RenderErrorEntry[];
+  /** Total number of layouts requested */
+  totalLayouts: number;
+  /** Total number of successfully rendered layouts */
+  totalRendered: number;
+  /** Total number of layout render errors */
+  totalErrors: number;
+  /** Template UID used for this render */
+  templateUid: string;
+
+  // --- Legacy / backward-compat fields ---
+
+  /** @deprecated Use results[0].url instead. URL of the first rendered image. */
+  url: string;
   /** URL of the generated image (if download was false) */
   imageUrl?: string;
   /** Image data as Buffer (if download was true) */
@@ -90,11 +148,37 @@ export interface RenderResult {
 }
 
 /**
+ * Individual batch item result containing per-layout renders
+ */
+export interface BatchItemResult {
+  /** Zero-based index of this item in the batch */
+  index: number;
+  /** Whether this batch item rendered successfully */
+  success: boolean;
+  /** Variable names used for this item */
+  variables: string[];
+  /** Rendered images, one per requested layout */
+  results: RenderResultItem[];
+  /** Errors for layouts that failed to render for this item */
+  errors: BatchItemError[];
+}
+
+/**
+ * Error for a specific layout within a batch item
+ */
+export interface BatchItemError {
+  /** Layout variant name that failed */
+  layout: string;
+  /** Error message */
+  error: string;
+}
+
+/**
  * Result of a batch render operation
  */
 export interface BatchRenderResult {
-  /** Array of individual render results */
-  results: RenderResult[];
+  /** Array of individual batch item results */
+  results: BatchItemResult[];
   /** Total time taken for the batch */
   totalTime: number;
   /** Number of successful renders */
