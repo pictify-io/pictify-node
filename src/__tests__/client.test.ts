@@ -2,27 +2,34 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Pictify } from '../client';
 import {
   AuthenticationError,
-  QuotaExceededError,
-  RateLimitError,
   RenderError,
+  ServerError,
   NetworkError,
   TimeoutError,
-  PictifyError,
 } from '../errors';
 import {
   createMockFetch,
-  createMockStreamFetch,
+  mockImageResult,
   mockRenderResult,
-  mockTemplate,
-  mockBatchResult,
-  mockGifResult,
+  mockGifResponse,
+  mockBatchSubmitResult,
+  mockBatchResults,
+  mockTemplateResponse,
+  mockListTemplatesResult,
 } from './helpers';
 
-describe('Pictify Client', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
+/** Parse the JSON body sent on the Nth fetch call (default: first). */
+function bodyOf(mockFetch: ReturnType<typeof vi.fn>, call = 0): Record<string, unknown> {
+  const [, options] = mockFetch.mock.calls[call];
+  return JSON.parse(options.body);
+}
 
+/** Return the URL string of the Nth fetch call (default: first). */
+function urlOf(mockFetch: ReturnType<typeof vi.fn>, call = 0): string {
+  return mockFetch.mock.calls[call][0] as string;
+}
+
+describe('Pictify Client', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -45,613 +52,394 @@ describe('Pictify Client', () => {
     });
 
     it('uses custom base URL when provided', () => {
-      const client = new Pictify({
-        apiKey: 'test-key',
-        baseUrl: 'https://custom.api.com',
-      });
+      const client = new Pictify({ apiKey: 'test-key', baseUrl: 'https://custom.api.com' });
       expect(client['baseUrl']).toBe('https://custom.api.com');
     });
 
     it('strips trailing slash from base URL', () => {
-      const client = new Pictify({
-        apiKey: 'test-key',
-        baseUrl: 'https://custom.api.com/',
-      });
+      const client = new Pictify({ apiKey: 'test-key', baseUrl: 'https://custom.api.com/' });
       expect(client['baseUrl']).toBe('https://custom.api.com');
     });
 
-    it('uses default timeout (30000ms) when not provided', () => {
+    it('uses default timeout and retries', () => {
       const client = new Pictify({ apiKey: 'test-key' });
       expect(client['timeout']).toBe(30000);
-    });
-
-    it('uses custom timeout when provided', () => {
-      const client = new Pictify({ apiKey: 'test-key', timeout: 60000 });
-      expect(client['timeout']).toBe(60000);
-    });
-
-    it('uses default retries (3) when not provided', () => {
-      const client = new Pictify({ apiKey: 'test-key' });
       expect(client['retries']).toBe(3);
     });
 
-    it('uses custom retries when provided', () => {
-      const client = new Pictify({ apiKey: 'test-key', retries: 5 });
-      expect(client['retries']).toBe(5);
-    });
-
-    it('allows zero retries', () => {
-      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
+    it('respects custom timeout and retries (including retries: 0)', () => {
+      const client = new Pictify({ apiKey: 'test-key', timeout: 5000, retries: 0 });
+      expect(client['timeout']).toBe(5000);
       expect(client['retries']).toBe(0);
     });
   });
 
-  describe('render', () => {
-    it('renders image with minimal options', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+  describe('renderHtml()', () => {
+    it('POSTs to /image with fileExtension and returns { url, id, createdAt }', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const result = await client.render({ templateId: 'tmpl_123' });
-
-      expect(result).toEqual(mockRenderResult);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    });
-
-    it('renders image with all options', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.render({
-        templateId: 'tmpl_123',
-        variables: { title: 'Hello' },
-        format: 'jpg',
-        width: 1200,
-        height: 630,
-        deviceScaleFactor: 2,
-        transparent: true,
-        quality: 85,
-        download: true,
+      const result = await client.renderHtml({
+        html: '<div>hi</div>',
+        width: 600,
+        height: 300,
+        format: 'png',
       });
 
-      const [url, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-
-      expect(body.templateId).toBe('tmpl_123');
-      expect(body.variables).toEqual({ title: 'Hello' });
-      expect(body.format).toBe('jpg');
-      expect(body.width).toBe(1200);
-      expect(body.height).toBe(630);
-      expect(body.deviceScaleFactor).toBe(2);
-      expect(body.transparent).toBe(true);
-      expect(body.quality).toBe(85);
-      expect(body.download).toBe(true);
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/image');
+      const body = bodyOf(mockFetch);
+      expect(body.html).toBe('<div>hi</div>');
+      expect(body.width).toBe(600);
+      expect(body.height).toBe(300);
+      expect(body.fileExtension).toBe('png');
+      expect(result).toEqual(mockImageResult);
     });
 
-    it('sends correct Authorization header', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'my-secret-key' });
-      await client.render({ templateId: 'tmpl_123' });
-
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options.headers.Authorization).toBe('Bearer my-secret-key');
-    });
-
-    it('sends correct User-Agent header', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+    it('defaults fileExtension to png', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      await client.render({ templateId: 'tmpl_123' });
+      await client.renderHtml({ html: '<div>hi</div>' });
 
-      const [, options] = mockFetch.mock.calls[0];
-      expect(options.headers['User-Agent']).toBe('@pictify/sdk/1.0.0');
+      expect(bodyOf(mockFetch).fileExtension).toBe('png');
     });
 
-    it('handles different formats', async () => {
-      const formats = ['png', 'jpg', 'jpeg', 'webp', 'pdf'] as const;
+    it('inlines css into the html via a <style> tag', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
+      vi.stubGlobal('fetch', mockFetch);
 
-      for (const format of formats) {
-        const mockFetch = createMockFetch([
-          { status: 200, body: { ...mockRenderResult, format } },
-        ]);
-        vi.stubGlobal('fetch', mockFetch);
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.renderHtml({ html: '<div>hi</div>', css: 'div{color:red}' });
 
-        const client = new Pictify({ apiKey: 'test-key' });
-        const result = await client.render({ templateId: 'tmpl_123', format });
+      expect(bodyOf(mockFetch).html).toBe('<style>div{color:red}</style><div>hi</div>');
+    });
 
-        expect(result.format).toBe(format);
-      }
+    it('forwards selector when provided', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.renderHtml({ html: '<div id="x">hi</div>', selector: '#x' });
+
+      expect(bodyOf(mockFetch).selector).toBe('#x');
     });
   });
 
-  describe('renderStream', () => {
-    it('returns readable stream', async () => {
-      const mockFetch = createMockStreamFetch(200, ['chunk1', 'chunk2']);
+  describe('renderUrl()', () => {
+    it('POSTs to /image with url and returns { url, id, createdAt }', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const stream = await client.renderStream({ templateId: 'tmpl_123' });
+      const result = await client.renderUrl({ url: 'https://example.com', width: 800 });
 
-      expect(stream).toBeDefined();
-    });
-
-    it('throws NetworkError when no response body', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        body: null,
-      });
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-
-      await expect(client.renderStream({ templateId: 'tmpl_123' })).rejects.toThrow(
-        NetworkError
-      );
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/image');
+      const body = bodyOf(mockFetch);
+      expect(body.url).toBe('https://example.com');
+      expect(body.width).toBe(800);
+      expect(body.fileExtension).toBe('png');
+      expect(result).toEqual(mockImageResult);
     });
   });
 
-  describe('renderBatch', () => {
-    it('renders batch with single item', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockBatchResult }]);
+  describe('render()', () => {
+    it('POSTs to /templates/:uid/render and returns the results envelope', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      const result = await client.render({
+        templateId: 'XL13XACH2V',
+        variables: { name: 'Ada', company: 'Pictify' },
+      });
+
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/templates/XL13XACH2V/render');
+      const body = bodyOf(mockFetch);
+      expect(body.variables).toEqual({ name: 'Ada', company: 'Pictify' });
+      expect(body.format).toBe('png');
+      expect(result.results).toHaveLength(1);
+      expect(result.templateUid).toBe('XL13XACH2V');
+    });
+
+    it('exposes a convenience `url` getter from results[0]', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      const result = await client.render({ templateId: 'XL13XACH2V' });
+
+      expect(result.url).toBe(mockRenderResult.results[0].url);
+    });
+
+    it('`url` getter is undefined when results[] is empty', async () => {
+      const empty = {
+        results: [],
+        errors: [],
+        totalLayouts: 0,
+        totalRendered: 0,
+        totalErrors: 0,
+        templateUid: 'XL13XACH2V',
+      };
+      const mockFetch = createMockFetch([{ status: 200, body: empty }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      const result = await client.render({ templateId: 'XL13XACH2V' });
+
+      expect(result.url).toBeUndefined();
+      expect(result.results).toEqual([]);
+    });
+
+    it('defaults variables to an empty object', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.render({ templateId: 'XL13XACH2V' });
+
+      expect(bodyOf(mockFetch).variables).toEqual({});
+    });
+
+    it('url-encodes the template id in the path', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.render({ templateId: 'a b/c' });
+
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/templates/a%20b%2Fc/render');
+    });
+  });
+
+  describe('renderGif()', () => {
+    it('POSTs to /gif and flattens the { gif } envelope', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockGifResponse }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      const result = await client.renderGif({ html: '<div>x</div>', width: 400, height: 200 });
+
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/gif');
+      expect(result).toEqual(mockGifResponse.gif);
+      expect(result.url).toBe(mockGifResponse.gif.url);
+      expect(result.uid).toBe(mockGifResponse.gif.uid);
+      expect(result.animationLength).toBe(2000);
+    });
+
+    it('defaults quality to medium', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockGifResponse }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.renderGif({ html: '<div>x</div>' });
+
+      expect(bodyOf(mockFetch).quality).toBe('medium');
+    });
+
+    it('maps templateId to `template` and forwards variables', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockGifResponse }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key' });
+      await client.renderGif({ templateId: 'tmpl_1', variables: { name: 'Ada' } });
+
+      const body = bodyOf(mockFetch);
+      expect(body.template).toBe('tmpl_1');
+      expect(body.variables).toEqual({ name: 'Ada' });
+      expect(body).not.toHaveProperty('templateId');
+    });
+  });
+
+  describe('renderBatch() + getBatchResults()', () => {
+    it('POSTs variableSets to /batch-render and returns the submit result', async () => {
+      const mockFetch = createMockFetch([{ status: 202, body: mockBatchSubmitResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
       const result = await client.renderBatch({
-        templateId: 'tmpl_123',
-        items: [{ variables: { title: 'Test' } }],
+        templateId: 'XL13XACH2V',
+        variableSets: [{ name: 'A' }, { name: 'B' }],
       });
 
-      expect(result).toEqual(mockBatchResult);
+      expect(urlOf(mockFetch)).toBe(
+        'https://api.pictify.io/templates/XL13XACH2V/batch-render'
+      );
+      const body = bodyOf(mockFetch);
+      expect(body.variableSets).toEqual([{ name: 'A' }, { name: 'B' }]);
+      expect(body.format).toBe('png');
+      expect(result.batchId).toBe('batch_LA7U9OUEYT1I234I');
+      expect(result.status).toBe('pending');
+      expect(result.totalItems).toBe(2);
     });
 
-    it('throws PictifyError when batch exceeds 500 items', async () => {
-      const client = new Pictify({ apiKey: 'test-key' });
-      const items = Array(501)
-        .fill(null)
-        .map(() => ({ variables: {} }));
-
-      await expect(
-        client.renderBatch({ templateId: 'tmpl_123', items })
-      ).rejects.toThrow(PictifyError);
-    });
-
-    it('accepts batch with exactly 500 items', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockBatchResult }]);
+    it('GETs /templates/batch/:id/results', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockBatchResults }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const items = Array(500)
-        .fill(null)
-        .map(() => ({ variables: {} }));
+      const result = await client.getBatchResults('batch_LA7U9OUEYT1I234I');
 
-      await expect(
-        client.renderBatch({ templateId: 'tmpl_123', items })
-      ).resolves.toBeDefined();
+      expect(urlOf(mockFetch)).toBe(
+        'https://api.pictify.io/templates/batch/batch_LA7U9OUEYT1I234I/results'
+      );
+      expect(mockFetch.mock.calls[0][1].method).toBe('GET');
+      expect(result.status).toBe('completed');
+      expect(result.results).toHaveLength(2);
+      // Per the API contract, items carry no URLs.
+      expect(result.results[0]).not.toHaveProperty('url');
     });
   });
 
-  describe('renderHtml', () => {
-    it('renders HTML with minimal options', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
+  describe('getTemplate()', () => {
+    it('GETs /templates/:uid and unwraps { template }', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockTemplateResponse }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const result = await client.renderHtml({ html: '<div>Hello</div>' });
+      const template = await client.getTemplate('XL13XACH2V');
 
-      expect(result).toEqual(mockRenderResult);
-    });
-
-    it('renders HTML with CSS', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderHtml({
-        html: '<div>Hello</div>',
-        css: 'div { color: red; }',
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.css).toBe('div { color: red; }');
-    });
-
-    it('uses default dimensions (1200x630)', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderHtml({ html: '<div>Hello</div>' });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.width).toBe(1200);
-      expect(body.height).toBe(630);
-    });
-
-    it('uses custom dimensions when provided', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockRenderResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderHtml({
-        html: '<div>Hello</div>',
-        width: 800,
-        height: 400,
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.width).toBe(800);
-      expect(body.height).toBe(400);
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/templates/XL13XACH2V');
+      expect(template.uid).toBe('XL13XACH2V');
+      expect(Array.isArray(template.variableDefinitions)).toBe(true);
     });
   });
 
-  describe('renderGif', () => {
-    it('renders GIF with template and frames', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockGifResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      const result = await client.renderGif({
-        templateId: 'tmpl_123',
-        frames: [{ variables: { text: 'Frame 1' } }, { variables: { text: 'Frame 2' } }],
-      });
-
-      expect(result).toEqual(mockGifResult);
-    });
-
-    it('renders GIF with HTML and frames', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockGifResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderGif({
-        html: '<div>{{text}}</div>',
-        frames: [{ variables: { text: 'Frame 1' } }],
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.html).toBe('<div>{{text}}</div>');
-    });
-
-    it('throws PictifyError when no frames', async () => {
-      const client = new Pictify({ apiKey: 'test-key' });
-
-      await expect(
-        client.renderGif({ templateId: 'tmpl_123', frames: [] })
-      ).rejects.toThrow(PictifyError);
-    });
-
-    it('throws PictifyError when frames exceed 100', async () => {
-      const client = new Pictify({ apiKey: 'test-key' });
-      const frames = Array(101)
-        .fill(null)
-        .map(() => ({ variables: {} }));
-
-      await expect(
-        client.renderGif({ templateId: 'tmpl_123', frames })
-      ).rejects.toThrow(PictifyError);
-    });
-
-    it('uses default delay (100ms)', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockGifResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderGif({
-        templateId: 'tmpl_123',
-        frames: [{ variables: {} }],
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.delay).toBe(100);
-    });
-
-    it('uses custom delay per frame', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockGifResult }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.renderGif({
-        templateId: 'tmpl_123',
-        frames: [{ variables: {}, delay: 500 }],
-        delay: 200,
-      });
-
-      const [, options] = mockFetch.mock.calls[0];
-      const body = JSON.parse(options.body);
-      expect(body.delay).toBe(200);
-      expect(body.frames[0].delay).toBe(500);
-    });
-  });
-
-  describe('getTemplate', () => {
-    it('returns template details', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockTemplate }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      const result = await client.getTemplate('tmpl_123');
-
-      expect(result).toEqual(mockTemplate);
-    });
-
-    it('sends GET request to correct URL', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: mockTemplate }]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      await client.getTemplate('tmpl_123');
-
-      const [url] = mockFetch.mock.calls[0];
-      expect(url).toContain('/templates/tmpl_123');
-    });
-  });
-
-  describe('listTemplates', () => {
-    it('returns array of templates', async () => {
-      const mockFetch = createMockFetch([
-        { status: 200, body: { templates: [mockTemplate] } },
-      ]);
+  describe('listTemplates()', () => {
+    it('GETs /templates and returns { templates, pagination }', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockListTemplatesResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
       const result = await client.listTemplates();
 
-      expect(result).toEqual([mockTemplate]);
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/templates');
+      expect(Array.isArray(result.templates)).toBe(true);
+      expect(result.pagination.page).toBe(1);
     });
 
-    it('returns empty array when no templates', async () => {
-      const mockFetch = createMockFetch([{ status: 200, body: { templates: [] } }]);
+    it('serializes page/limit/sort into the query string', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockListTemplatesResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const result = await client.listTemplates();
+      await client.listTemplates({ page: 2, limit: 25, sort: 'name' });
 
-      expect(result).toEqual([]);
+      expect(urlOf(mockFetch)).toBe(
+        'https://api.pictify.io/templates?page=2&limit=25&sort=name'
+      );
     });
   });
 
-  describe('error handling', () => {
-    it('throws AuthenticationError on 401', async () => {
-      const mockFetch = createMockFetch([
-        { status: 401, body: { message: 'Invalid API key' } },
-      ]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'invalid-key' });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(
-        AuthenticationError
-      );
-    });
-
-    it('throws QuotaExceededError on 402', async () => {
-      const mockFetch = createMockFetch([
-        { status: 402, body: { message: 'Quota exceeded' } },
-      ]);
+  describe('createTemplate()', () => {
+    it('POSTs to /templates and unwraps { template }', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockTemplateResponse }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(
-        QuotaExceededError
-      );
-    });
-
-    it('throws error with TEMPLATE_NOT_FOUND on 404', async () => {
-      const mockFetch = createMockFetch([
-        { status: 404, body: { message: 'Template not found' } },
-      ]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toMatchObject({
-        code: 'TEMPLATE_NOT_FOUND',
+      const template = await client.createTemplate({
+        html: '<div>Hi {{name}}</div>',
+        name: 'Test',
+        width: 600,
+        height: 200,
       });
-    });
 
-    it('throws RateLimitError on 429', async () => {
-      const mockFetch = createMockFetch([
-        { status: 429, body: { message: 'Rate limit exceeded' } },
-      ]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(
-        RateLimitError
-      );
-    });
-
-    it('throws RenderError on 500', async () => {
-      const mockFetch = createMockFetch([
-        { status: 500, body: { message: 'Server error' } },
-      ]);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(RenderError);
-    });
-
-    it('throws RenderError on 502/503/504', async () => {
-      for (const status of [502, 503, 504]) {
-        const mockFetch = createMockFetch([
-          { status, body: { message: 'Gateway error' } },
-        ]);
-        vi.stubGlobal('fetch', mockFetch);
-
-        const client = new Pictify({ apiKey: 'test-key', retries: 0 });
-
-        await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(RenderError);
-      }
-    });
-
-    it('throws NetworkError on network failure', async () => {
-      const mockFetch = vi.fn().mockRejectedValue(new Error('Connection refused'));
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(NetworkError);
-    });
-
-    it('throws TimeoutError on timeout', async () => {
-      const abortError = new Error('Aborted');
-      abortError.name = 'AbortError';
-      const mockFetch = vi.fn().mockRejectedValue(abortError);
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
-
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(TimeoutError);
+      expect(urlOf(mockFetch)).toBe('https://api.pictify.io/templates');
+      const body = bodyOf(mockFetch);
+      expect(body.html).toBe('<div>Hi {{name}}</div>');
+      expect(body.name).toBe('Test');
+      expect(template.uid).toBe('XL13XACH2V');
     });
   });
 
-  describe('retry logic', () => {
-    it('retries on 5xx errors up to max retries', async () => {
-      const mockFetch = createMockFetch([
-        { status: 500, body: { message: 'Error 1' } },
-        { status: 500, body: { message: 'Error 2' } },
-        { status: 200, body: mockRenderResult },
-      ]);
+  describe('request internals', () => {
+    it('sends Authorization and Content-Type headers', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'secret-key' });
+      await client.renderHtml({ html: '<div>x</div>' });
+
+      const headers = mockFetch.mock.calls[0][1].headers as Record<string, string>;
+      expect(headers.Authorization).toBe('Bearer secret-key');
+      expect(headers['Content-Type']).toBe('application/json');
+      expect(headers['User-Agent']).toContain('@pictify/sdk');
+    });
+
+    it('strips undefined fields from the request body', async () => {
+      const mockFetch = createMockFetch([{ status: 200, body: mockImageResult }]);
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new Pictify({ apiKey: 'test-key' });
-      const promise = client.render({ templateId: 'tmpl_123' });
+      // width/height/selector omitted -> must not appear in the serialized body.
+      await client.renderHtml({ html: '<div>x</div>' });
 
-      await vi.advanceTimersByTimeAsync(1000);
-      await vi.advanceTimersByTimeAsync(2000);
+      const body = bodyOf(mockFetch);
+      expect(body).not.toHaveProperty('width');
+      expect(body).not.toHaveProperty('height');
+      expect(body).not.toHaveProperty('selector');
+      expect(body.html).toBe('<div>x</div>');
+    });
+  });
 
+  describe('retry + timeout behavior', () => {
+    it('retries on 5xx then succeeds', async () => {
+      vi.useFakeTimers();
+      const mockFetch = createMockFetch([
+        { status: 503, body: { error: 'unavailable' } },
+        { status: 200, body: mockImageResult },
+      ]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key', retries: 2 });
+      const promise = client.renderHtml({ html: '<div>x</div>' });
+      await vi.runAllTimersAsync();
       const result = await promise;
-      expect(result).toEqual(mockRenderResult);
-      expect(mockFetch).toHaveBeenCalledTimes(3);
+
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(result).toEqual(mockImageResult);
     });
 
-    it('does not retry on 4xx errors', async () => {
-      const mockFetch = createMockFetch([
-        { status: 400, body: { message: 'Bad request' } },
-      ]);
+    it('throws ServerError after exhausting retries on 5xx', async () => {
+      vi.useFakeTimers();
+      const mockFetch = createMockFetch([{ status: 500, body: { error: 'boom' } }]);
       vi.stubGlobal('fetch', mockFetch);
 
-      const client = new Pictify({ apiKey: 'test-key' });
+      const client = new Pictify({ apiKey: 'test-key', retries: 1 });
+      const promise = client.renderHtml({ html: '<div>x</div>' }).catch((e) => e);
+      await vi.runAllTimersAsync();
+      const err = await promise;
 
-      await expect(client.render({ templateId: 'tmpl_123' })).rejects.toThrow(
-        PictifyError
-      );
+      expect(err).toBeInstanceOf(ServerError);
+      expect(mockFetch).toHaveBeenCalledTimes(2); // initial + 1 retry
+    });
+
+    it('does NOT retry on 4xx', async () => {
+      const mockFetch = createMockFetch([{ status: 422, body: { error: 'bad' } }]);
+      vi.stubGlobal('fetch', mockFetch);
+
+      const client = new Pictify({ apiKey: 'test-key', retries: 3 });
+      await expect(client.renderHtml({ html: '<div>x</div>' })).rejects.toThrow(RenderError);
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
-    it('uses exponential backoff', async () => {
-      const mockFetch = createMockFetch([
-        { status: 500, body: { message: 'Error' } },
-        { status: 500, body: { message: 'Error' } },
-        { status: 500, body: { message: 'Error' } },
-        { status: 200, body: mockRenderResult },
-      ]);
+    it('throws TimeoutError on AbortError', async () => {
+      const abortErr = new Error('aborted');
+      abortErr.name = 'AbortError';
+      const mockFetch = vi.fn().mockRejectedValue(abortErr);
       vi.stubGlobal('fetch', mockFetch);
 
-      const client = new Pictify({ apiKey: 'test-key' });
-      const promise = client.render({ templateId: 'tmpl_123' });
-
-      // First retry after 1 second (2^0 * 1000)
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
-
-      // Second retry after 2 seconds (2^1 * 1000)
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(mockFetch).toHaveBeenCalledTimes(3);
-
-      // Third retry after 4 seconds (2^2 * 1000)
-      await vi.advanceTimersByTimeAsync(4000);
-      expect(mockFetch).toHaveBeenCalledTimes(4);
-
-      await promise;
+      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
+      await expect(client.renderHtml({ html: '<div>x</div>' })).rejects.toThrow(TimeoutError);
     });
 
-    it('throws after exhausting retries', async () => {
-      const mockFetch = createMockFetch([
-        { status: 500, body: { message: 'Error' } },
-        { status: 500, body: { message: 'Error' } },
-        { status: 500, body: { message: 'Error' } },
-        { status: 500, body: { message: 'Error' } },
-      ]);
+    it('throws NetworkError on a generic fetch failure', async () => {
+      const mockFetch = vi.fn().mockRejectedValue(new Error('socket hang up'));
       vi.stubGlobal('fetch', mockFetch);
 
-      const client = new Pictify({ apiKey: 'test-key' });
-      let error: Error | undefined;
-
-      // Start the render and capture rejection
-      const promise = client.render({ templateId: 'tmpl_123' }).catch((e) => {
-        error = e;
-      });
-
-      // Advance through all retry delays: 1s + 2s + 4s = 7s total
-      await vi.advanceTimersByTimeAsync(1000);
-      await vi.advanceTimersByTimeAsync(2000);
-      await vi.advanceTimersByTimeAsync(4000);
-
-      await promise;
-
-      expect(error).toBeInstanceOf(RenderError);
-      expect(mockFetch).toHaveBeenCalledTimes(4);
-    });
-
-    it('retries on network errors', async () => {
-      const mockFetch = vi
-        .fn()
-        .mockRejectedValueOnce(new Error('Network error'))
-        .mockRejectedValueOnce(new Error('Network error'))
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          json: async () => mockRenderResult,
-        });
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      const promise = client.render({ templateId: 'tmpl_123' });
-
-      await vi.advanceTimersByTimeAsync(1000);
-      await vi.advanceTimersByTimeAsync(2000);
-
-      const result = await promise;
-      expect(result).toEqual(mockRenderResult);
-    });
-
-    it('retries on timeout errors', async () => {
-      const abortError = new Error('Aborted');
-      abortError.name = 'AbortError';
-
-      const mockFetch = vi
-        .fn()
-        .mockRejectedValueOnce(abortError)
-        .mockRejectedValueOnce(abortError)
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          json: async () => mockRenderResult,
-        });
-      vi.stubGlobal('fetch', mockFetch);
-
-      const client = new Pictify({ apiKey: 'test-key' });
-      const promise = client.render({ templateId: 'tmpl_123' });
-
-      await vi.advanceTimersByTimeAsync(1000);
-      await vi.advanceTimersByTimeAsync(2000);
-
-      const result = await promise;
-      expect(result).toEqual(mockRenderResult);
+      const client = new Pictify({ apiKey: 'test-key', retries: 0 });
+      await expect(client.renderHtml({ html: '<div>x</div>' })).rejects.toThrow(NetworkError);
     });
   });
 });
