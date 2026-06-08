@@ -1,13 +1,20 @@
 import {
   PictifyConfig,
+  RenderHtmlOptions,
+  RenderUrlOptions,
+  ImageResult,
   RenderOptions,
+  RenderLayoutsOptions,
   RenderResult,
+  GifRenderOptions,
+  GifRenderResult,
   BatchRenderOptions,
   BatchRenderResult,
+  BatchResults,
   Template,
-  HTMLRenderOptions,
-  GIFRenderOptions,
-  GIFRenderResult,
+  ListTemplatesOptions,
+  ListTemplatesResult,
+  CreateTemplateOptions,
 } from './types';
 import {
   PictifyError,
@@ -15,29 +22,38 @@ import {
   NetworkError,
   TimeoutError,
   createErrorFromResponse,
+  ApiErrorBody,
 } from './errors';
 
 const DEFAULT_BASE_URL = 'https://api.pictify.io';
 const DEFAULT_TIMEOUT = 30000;
 const DEFAULT_RETRIES = 3;
+const SDK_VERSION = '1.0.0';
 
 /**
- * Pictify client for generating images from HTML templates
+ * Pictify client — generate images, PDFs, and GIFs from raw HTML, live URLs,
+ * and reusable templates via the Pictify API.
  *
  * @example
  * ```typescript
  * import { Pictify } from '@pictify/sdk';
  *
- * const pictify = new Pictify({
- *   apiKey: process.env.PICTIFY_API_KEY
- * });
+ * const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY! });
  *
+ * // Render raw HTML to a PNG
+ * const image = await pictify.renderHtml({
+ *   html: '<div style="font-size:48px">Hello World</div>',
+ *   width: 1200,
+ *   height: 630,
+ * });
+ * console.log(image.url);
+ *
+ * // Render a template
  * const result = await pictify.render({
- *   templateId: 'your-template-id',
- *   variables: { title: 'Hello World' }
+ *   templateId: 'your-template-uid',
+ *   variables: { name: 'Ada', company: 'Pictify' },
  * });
- *
- * console.log(result.imageUrl);
+ * console.log(result.url); // results[0].url
  * ```
  */
 export class Pictify {
@@ -57,302 +73,314 @@ export class Pictify {
     this.retries = config.retries ?? DEFAULT_RETRIES;
   }
 
+  // ---------------------------------------------------------------------------
+  // Image rendering (POST /image)
+  // ---------------------------------------------------------------------------
+
   /**
-   * Render an image from a template
+   * Render an image (or PDF) directly from HTML.
    *
-   * @param options - Render options including template ID and variables
-   * @returns Render result with image URL or buffer
+   * `POST /image` — returns `{ url, id, createdAt }`.
+   *
+   * @example
+   * ```typescript
+   * const image = await pictify.renderHtml({
+   *   html: '<div style="padding:40px">Hello</div>',
+   *   css: 'div { color: blue; }',
+   *   width: 1200,
+   *   height: 630,
+   *   format: 'png',
+   * });
+   * console.log(image.url);
+   * ```
+   */
+  async renderHtml(options: RenderHtmlOptions): Promise<ImageResult> {
+    const html = options.css
+      ? `<style>${options.css}</style>${options.html}`
+      : options.html;
+
+    return this.request<ImageResult>('/image', {
+      method: 'POST',
+      body: {
+        html,
+        width: options.width,
+        height: options.height,
+        selector: options.selector,
+        fileExtension: options.format || 'png',
+      },
+    });
+  }
+
+  /**
+   * Screenshot a live URL.
+   *
+   * `POST /image` with `url` — returns `{ url, id, createdAt }`.
+   *
+   * @example
+   * ```typescript
+   * const image = await pictify.renderUrl({
+   *   url: 'https://example.com',
+   *   width: 1280,
+   *   height: 720,
+   * });
+   * console.log(image.url);
+   * ```
+   */
+  async renderUrl(options: RenderUrlOptions): Promise<ImageResult> {
+    return this.request<ImageResult>('/image', {
+      method: 'POST',
+      body: {
+        url: options.url,
+        width: options.width,
+        height: options.height,
+        selector: options.selector,
+        fileExtension: options.format || 'png',
+      },
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Template rendering (POST /templates/:uid/render)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Render a single image (or PDF) from a template.
+   *
+   * `POST /templates/:uid/render` — returns the `results[]` envelope with a
+   * convenience `url` getter (`results[0]?.url`).
    *
    * @example
    * ```typescript
    * const result = await pictify.render({
    *   templateId: 'og-image-template',
-   *   variables: {
-   *     title: 'My Blog Post',
-   *     description: 'A great article about something'
-   *   },
+   *   variables: { title: 'My Post', author: 'Ada' },
    *   format: 'png',
-   *   width: 1200,
-   *   height: 630
    * });
+   * console.log(result.url);
    * ```
    */
   async render(options: RenderOptions): Promise<RenderResult> {
     const body: Record<string, unknown> = {
-      templateId: options.templateId,
       variables: options.variables || {},
       format: options.format || 'png',
+      quality: options.quality,
       width: options.width,
       height: options.height,
-      deviceScaleFactor: options.deviceScaleFactor,
-      transparent: options.transparent,
-      quality: options.quality,
-      download: options.download,
     };
+    if (options.layout) body.layout = options.layout;
+    if (options.layouts) body.layouts = options.layouts;
 
-    if (options.layout) {
-      body.layout = options.layout;
-    }
-    if (options.layouts) {
-      body.layouts = options.layouts;
-    }
-
-    const response = await this.request<RenderResult>('/render', {
-      method: 'POST',
-      body,
-    });
-
-    return this.normalizeRenderResult(response);
+    const response = await this.request<Omit<RenderResult, 'url'>>(
+      `/templates/${encodeURIComponent(options.templateId)}/render`,
+      { method: 'POST', body }
+    );
+    return this.withUrlGetter(response);
   }
 
   /**
-   * Render multiple layout variants of a template in a single call
+   * Render multiple layout variants of a template in a single call.
    *
-   * @param options - Render options with required `layouts` array
-   * @returns Render result containing one entry per layout in `results`
+   * `POST /templates/:uid/render` with `layouts` — returns one `results[]` item
+   * per successful layout; missing/invalid layouts appear in `errors[]`.
    *
    * @example
    * ```typescript
    * const result = await pictify.renderLayouts({
    *   templateId: 'og-image-template',
-   *   variables: { title: 'Hello World' },
-   *   layouts: ['landscape', 'square', 'story']
+   *   variables: { title: 'Hello' },
+   *   layouts: ['default', 'square', 'story'],
    * });
-   *
-   * for (const item of result.results) {
-   *   console.log(`${item.layout}: ${item.url}`);
-   * }
+   * for (const item of result.results) console.log(item.layout, item.url);
    * ```
    */
-  async renderLayouts(
-    options: RenderOptions & { layouts: string[] }
-  ): Promise<RenderResult> {
+  async renderLayouts(options: RenderLayoutsOptions): Promise<RenderResult> {
     return this.render(options);
   }
 
-  /**
-   * Render an image and return it as a readable stream
-   *
-   * @param options - Render options
-   * @returns Readable stream of image data
-   */
-  async renderStream(options: Omit<RenderOptions, 'download'>): Promise<NodeJS.ReadableStream> {
-    const response = await this.rawRequest('/render/stream', {
-      method: 'POST',
-      body: {
-        templateId: options.templateId,
-        variables: options.variables || {},
-        format: options.format || 'png',
-        width: options.width,
-        height: options.height,
-        deviceScaleFactor: options.deviceScaleFactor,
-        transparent: options.transparent,
-        quality: options.quality,
-      },
-    });
-
-    if (!response.body) {
-      throw new NetworkError('No response body received');
-    }
-
-    return response.body as unknown as NodeJS.ReadableStream;
-  }
+  // ---------------------------------------------------------------------------
+  // GIF rendering (POST /gif)
+  // ---------------------------------------------------------------------------
 
   /**
-   * Render multiple images in a single batch request
+   * Render an animated GIF from raw HTML, a live URL, or a template.
    *
-   * @param options - Batch render options
-   * @returns Batch render results
+   * `POST /gif` — the `{ gif: {...} }` envelope is flattened to
+   * `{ url, uid, width, height, animationLength }`. Provide exactly one source:
+   * `html`, `url`, or `templateId`.
    *
    * @example
    * ```typescript
-   * const results = await pictify.renderBatch({
-   *   templateId: 'product-card',
-   *   items: products.map(p => ({
-   *     variables: { name: p.name, price: p.price }
-   *   }))
+   * const gif = await pictify.renderGif({
+   *   html: '<style>@keyframes p{...}</style><div class="anim">Hi</div>',
+   *   width: 400,
+   *   height: 200,
+   *   quality: 'medium',
    * });
+   * console.log(gif.url);
    * ```
    */
-  async renderBatch(options: BatchRenderOptions): Promise<BatchRenderResult> {
-    if (options.items.length > 500) {
-      throw new PictifyError(
-        'Batch size cannot exceed 500 items',
-        'INVALID_VARIABLES',
-        400
-      );
-    }
-
+  async renderGif(options: GifRenderOptions): Promise<GifRenderResult> {
     const body: Record<string, unknown> = {
-      templateId: options.templateId,
-      items: options.items,
-      format: options.format || 'png',
       width: options.width,
       height: options.height,
+      quality: options.quality || 'medium',
     };
+    if (options.html) body.html = options.html;
+    if (options.url) body.url = options.url;
+    if (options.templateId) body.template = options.templateId;
+    if (options.variables) body.variables = options.variables;
 
-    if (options.layout) {
-      body.layout = options.layout;
-    }
-    if (options.layouts) {
-      body.layouts = options.layouts;
-    }
-
-    const response = await this.request<BatchRenderResult>('/render/batch', {
+    const response = await this.request<{ gif: GifRenderResult }>('/gif', {
       method: 'POST',
       body,
     });
-
-    return response;
+    return response.gif;
   }
 
+  // ---------------------------------------------------------------------------
+  // Batch rendering (async)
+  // ---------------------------------------------------------------------------
+
   /**
-   * Render an image directly from HTML without using a template
+   * Submit an async batch render of a template across many variable sets.
    *
-   * @param options - HTML render options
-   * @returns Render result with image URL or buffer
+   * `POST /templates/:uid/batch-render` — returns `{ batchId, status, totalItems }`
+   * immediately (HTTP 202). Poll {@link Pictify.getBatchResults} to track progress.
+   *
+   * Rendered URLs are NOT returned by the poll endpoint — they are delivered via
+   * the `render.completed` webhook.
    *
    * @example
    * ```typescript
-   * const result = await pictify.renderHtml({
-   *   html: '<div style="font-size: 48px;">Hello World</div>',
-   *   css: 'div { color: blue; }',
-   *   width: 1200,
-   *   height: 630
+   * const job = await pictify.renderBatch({
+   *   templateId: 'product-card',
+   *   variableSets: products.map((p) => ({ name: p.name, price: p.price })),
    * });
+   * const status = await pictify.getBatchResults(job.batchId);
    * ```
    */
-  async renderHtml(options: HTMLRenderOptions): Promise<RenderResult> {
-    const response = await this.request<RenderResult>('/render/html', {
-      method: 'POST',
-      body: {
-        html: options.html,
-        css: options.css,
-        format: options.format || 'png',
-        width: options.width || 1200,
-        height: options.height || 630,
-        deviceScaleFactor: options.deviceScaleFactor,
-        transparent: options.transparent,
-        quality: options.quality,
-        download: options.download,
-      },
-    });
+  async renderBatch(options: BatchRenderOptions): Promise<BatchRenderResult> {
+    const body: Record<string, unknown> = {
+      variableSets: options.variableSets,
+      format: options.format || 'png',
+      quality: options.quality,
+      concurrency: options.concurrency,
+    };
+    if (options.layout) body.layout = options.layout;
+    if (options.layouts) body.layouts = options.layouts;
 
-    return response;
+    return this.request<BatchRenderResult>(
+      `/templates/${encodeURIComponent(options.templateId)}/batch-render`,
+      { method: 'POST', body }
+    );
   }
 
   /**
-   * Render an animated GIF from a template or raw HTML
+   * Get the status, progress, and per-item results of a batch job.
    *
-   * @param options - GIF render options with frames
-   * @returns GIF render result with URL or buffer
-   *
-   * @example
-   * ```typescript
-   * const result = await pictify.renderGif({
-   *   templateId: 'animation-template',
-   *   frames: [
-   *     { variables: { text: 'Frame 1' } },
-   *     { variables: { text: 'Frame 2' } },
-   *     { variables: { text: 'Frame 3' } }
-   *   ],
-   *   delay: 500,
-   *   loop: 0
-   * });
-   * ```
+   * `GET /templates/batch/:batchId/results`. Results carry `{ index, success,
+   * variables }` (and `error` on failures) but NOT rendered URLs.
    */
-  async renderGif(options: GIFRenderOptions): Promise<GIFRenderResult> {
-    if (options.frames.length === 0) {
-      throw new PictifyError(
-        'At least one frame is required',
-        'INVALID_FRAMES',
-        400
-      );
-    }
-
-    if (options.frames.length > 100) {
-      throw new PictifyError(
-        'GIF cannot exceed 100 frames',
-        'INVALID_FRAMES',
-        400
-      );
-    }
-
-    const response = await this.request<GIFRenderResult>('/render/gif', {
-      method: 'POST',
-      body: {
-        templateId: options.templateId,
-        html: options.html,
-        css: options.css,
-        frames: options.frames,
-        width: options.width,
-        height: options.height,
-        delay: options.delay || 100,
-        loop: options.loop ?? 0,
-        quality: options.quality,
-      },
-    });
-
-    return response;
+  async getBatchResults(batchId: string): Promise<BatchResults> {
+    return this.request<BatchResults>(
+      `/templates/batch/${encodeURIComponent(batchId)}/results`,
+      { method: 'GET' }
+    );
   }
 
+  // ---------------------------------------------------------------------------
+  // Template CRUD
+  // ---------------------------------------------------------------------------
+
   /**
-   * Get details about a template
+   * Get a single template by its UID.
    *
-   * @param templateId - The template ID
-   * @returns Template details including variables
+   * `GET /templates/:uid` — unwraps the `{ template }` envelope.
    */
   async getTemplate(templateId: string): Promise<Template> {
-    return this.request<Template>(`/templates/${templateId}`, {
-      method: 'GET',
-    });
+    const response = await this.request<{ template: Template }>(
+      `/templates/${encodeURIComponent(templateId)}`,
+      { method: 'GET' }
+    );
+    return response.template;
   }
 
   /**
-   * List all templates in your account
+   * List templates in your account.
    *
-   * @returns Array of templates
+   * `GET /templates` — returns `{ templates, pagination }`.
+   *
+   * @example
+   * ```typescript
+   * const { templates, pagination } = await pictify.listTemplates({ limit: 20 });
+   * ```
    */
-  async listTemplates(): Promise<Template[]> {
-    const response = await this.request<{ templates: Template[] }>('/templates', {
+  async listTemplates(options: ListTemplatesOptions = {}): Promise<ListTemplatesResult> {
+    const query = new URLSearchParams();
+    if (options.page !== undefined) query.set('page', String(options.page));
+    if (options.limit !== undefined) query.set('limit', String(options.limit));
+    if (options.sort !== undefined) query.set('sort', options.sort);
+    const qs = query.toString();
+
+    return this.request<ListTemplatesResult>(`/templates${qs ? `?${qs}` : ''}`, {
       method: 'GET',
     });
-    return response.templates;
   }
 
   /**
-   * Normalize the API response to provide backward-compatible fields.
-   * Sets top-level `url`, `imageUrl`, `width`, `height`, `format`, and `renderId`
-   * from the first item in `results[]` so that existing code continues to work.
+   * Create a template from HTML. Variables are auto-discovered from
+   * `{{variableName}}` tokens in the HTML body.
+   *
+   * `POST /templates` — unwraps the `{ template }` envelope.
+   *
+   * @example
+   * ```typescript
+   * const template = await pictify.createTemplate({
+   *   html: '<div>Hi {{firstName}}</div>',
+   *   name: 'Welcome Card',
+   *   width: 600,
+   *   height: 200,
+   * });
+   * console.log(template.uid);
+   * ```
    */
-  private normalizeRenderResult(response: RenderResult): RenderResult {
-    // If the response already has `results`, add backward-compat getters
-    if (response.results && response.results.length > 0) {
-      const first = response.results[0];
-      if (!response.url) {
-        response.url = first.url;
-      }
-      if (!response.imageUrl) {
-        response.imageUrl = first.url;
-      }
-      if (!response.renderId) {
-        response.renderId = first.id;
-      }
-      if (!response.width) {
-        response.width = first.width;
-      }
-      if (!response.height) {
-        response.height = first.height;
-      }
-      if (!response.format) {
-        response.format = first.format;
-      }
-    }
-    return response;
+  async createTemplate(options: CreateTemplateOptions): Promise<Template> {
+    const response = await this.request<{ template: Template }>('/templates', {
+      method: 'POST',
+      body: {
+        html: options.html,
+        name: options.name,
+        width: options.width,
+        height: options.height,
+        variableDefinitions: options.variableDefinitions,
+        outputFormat: options.outputFormat,
+      },
+    });
+    return response.template;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internals
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Attach a non-enumerable `url` convenience getter (`results[0]?.url`) to a
+   * template render response.
+   */
+  private withUrlGetter(response: Omit<RenderResult, 'url'>): RenderResult {
+    Object.defineProperty(response, 'url', {
+      get(this: Omit<RenderResult, 'url'>) {
+        return this.results?.[0]?.url;
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    return response as RenderResult;
   }
 
   /**
-   * Make an authenticated request to the API
+   * Make an authenticated JSON request, parsing the body and mapping HTTP
+   * errors to typed PictifyErrors.
    */
   private async request<T>(
     endpoint: string,
@@ -362,17 +390,29 @@ export class Pictify {
     }
   ): Promise<T> {
     const response = await this.rawRequest(endpoint, options);
-    const data = await response.json();
+
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      // Non-JSON or empty body — leave data null.
+    }
 
     if (!response.ok) {
-      throw createErrorFromResponse(response.status, data);
+      throw createErrorFromResponse(
+        response.status,
+        data as ApiErrorBody,
+        response.statusText
+      );
     }
 
     return data as T;
   }
 
   /**
-   * Make a raw request to the API
+   * Make a raw fetch request with auth headers, timeout, and retry on 5xx /
+   * network failures. JSON bodies have `undefined` fields stripped so the API
+   * sees only the fields the caller actually set.
    */
   private async rawRequest(
     endpoint: string,
@@ -382,12 +422,15 @@ export class Pictify {
     }
   ): Promise<Response> {
     const url = `${this.baseUrl}${endpoint}`;
-
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
-      'User-Agent': '@pictify/sdk/1.0.0',
+      'User-Agent': `@pictify/sdk/${SDK_VERSION}`,
     };
+
+    const serializedBody = options.body
+      ? JSON.stringify(this.stripUndefined(options.body))
+      : undefined;
 
     let lastError: Error | null = null;
 
@@ -396,37 +439,39 @@ export class Pictify {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
-        const response = await fetch(url, {
-          method: options.method,
-          headers,
-          body: options.body ? JSON.stringify(options.body) : undefined,
-          signal: controller.signal,
-        });
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            method: options.method,
+            headers,
+            body: serializedBody,
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
-        clearTimeout(timeoutId);
-
-        // Don't retry on client errors (4xx)
+        // Don't retry on client errors (4xx) — return for typed mapping.
         if (response.status >= 400 && response.status < 500) {
           return response;
         }
 
-        // Retry on server errors (5xx)
-        if (response.status >= 500) {
+        // Retry on server errors (5xx).
+        if (response.status >= 500 && attempt < this.retries) {
           lastError = new Error(`Server error: ${response.status}`);
-          if (attempt < this.retries) {
-            await this.sleep(Math.pow(2, attempt) * 1000);
-            continue;
-          }
+          await this.sleep(Math.pow(2, attempt) * 1000);
+          continue;
         }
 
         return response;
       } catch (error) {
         if (error instanceof Error) {
-          if (error.name === 'AbortError') {
-            lastError = new TimeoutError();
-          } else {
-            lastError = new NetworkError(error.message);
-          }
+          lastError =
+            error.name === 'AbortError'
+              ? new TimeoutError()
+              : new NetworkError(error.message);
+        } else {
+          lastError = new NetworkError('Request failed');
         }
 
         if (attempt < this.retries) {
@@ -439,7 +484,18 @@ export class Pictify {
     throw lastError || new NetworkError('Request failed after retries');
   }
 
+  private stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      if (value !== undefined) out[key] = value;
+    }
+    return out;
+  }
+
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
+
+// Re-export PictifyError so consumers can `import { Pictify, PictifyError }`.
+export { PictifyError };

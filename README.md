@@ -1,6 +1,6 @@
 # @pictify/sdk
 
-Official Node.js SDK for [Pictify](https://pictify.io) - Generate images from HTML templates programmatically.
+Official Node.js SDK for [Pictify](https://pictify.io) — generate images, PDFs, and GIFs from HTML, live URLs, and reusable templates.
 
 ## Installation
 
@@ -18,217 +18,258 @@ pnpm add @pictify/sdk
 import { Pictify } from '@pictify/sdk';
 
 const pictify = new Pictify({
-  apiKey: process.env.PICTIFY_API_KEY
+  apiKey: process.env.PICTIFY_API_KEY!,
 });
 
-// Generate an image
-const result = await pictify.render({
-  templateId: 'your-template-id',
-  variables: {
-    title: 'Hello World',
-    subtitle: 'Generated with Pictify',
-    backgroundColor: '#667eea'
-  },
-  format: 'png',
+// Render raw HTML to a PNG
+const image = await pictify.renderHtml({
+  html: '<div style="font-size:48px;padding:40px">Hello World</div>',
   width: 1200,
-  height: 630
+  height: 630,
 });
 
-console.log('Image URL:', result.imageUrl);
+console.log('Image URL:', image.url);
+
+// Render a reusable template
+const result = await pictify.render({
+  templateId: 'your-template-uid',
+  variables: { name: 'Ada', company: 'Pictify' },
+});
+
+console.log('Image URL:', result.url);
 ```
 
 ## Features
 
-- **Full TypeScript support** - Complete type definitions included
-- **Promise-based API** - Modern async/await interface
-- **Automatic retries** - Built-in retry logic for transient failures
-- **Stream support** - Download images as streams for efficient memory usage
-- **Batch rendering** - Generate up to 500 images in a single request
+- **Full TypeScript support** — complete type definitions included
+- **Promise-based API** — modern async/await interface
+- **Automatic retries** — exponential backoff on 5xx and network errors
+- **Typed errors** — `AuthenticationError`, `RateLimitError`, `QuotaExceededError`, and more
+- **Templates, HTML, URLs & GIFs** — one client for every render type
+- **Async batch rendering** — submit large jobs and poll for progress
 
-## API Reference
-
-### Constructor
+## Constructor
 
 ```typescript
 const pictify = new Pictify({
-  apiKey: string,      // Required: Your Pictify API key
+  apiKey: string,      // Required: your Pictify API key
   baseUrl?: string,    // Optional: API base URL (default: https://api.pictify.io)
-  timeout?: number,    // Optional: Request timeout in ms (default: 30000)
-  retries?: number     // Optional: Number of retries (default: 3)
+  timeout?: number,    // Optional: request timeout in ms (default: 30000)
+  retries?: number,    // Optional: number of retries on 5xx/network errors (default: 3)
 });
 ```
 
-### render(options)
+## API Reference
 
-Generate a single image from a template.
+### `renderHtml(options)`
+
+Render an image (or PDF) directly from HTML. `POST /image`.
+
+```typescript
+const image = await pictify.renderHtml({
+  html: '<div style="padding:40px">Hello</div>',
+  css: 'div { color: blue; }', // optional — inlined into a <style> tag
+  width: 1200,                 // optional (default: 1280)
+  height: 630,                 // optional (default: 720)
+  selector: '#card',           // optional — crop to a specific element
+  format: 'png',               // optional: 'png' | 'jpg' | 'jpeg' | 'webp' | 'pdf' (default: png)
+});
+
+// Result: { url, id, createdAt }
+console.log(image.url);
+```
+
+### `renderUrl(options)`
+
+Screenshot a live URL. `POST /image` with `url`.
+
+```typescript
+const image = await pictify.renderUrl({
+  url: 'https://example.com',
+  width: 1280,
+  height: 720,
+  selector: '.hero', // optional
+  format: 'png',     // optional
+});
+
+// Result: { url, id, createdAt }
+console.log(image.url);
+```
+
+### `render(options)`
+
+Render a single image (or PDF) from a template. `POST /templates/:uid/render`.
 
 ```typescript
 const result = await pictify.render({
-  templateId: 'template-id',
-  variables: { title: 'My Image' },
-  format: 'png',           // 'png' | 'jpg' | 'webp' | 'gif' | 'pdf'
-  width: 1200,
-  height: 630,
-  download: false,         // Set true to get buffer instead of URL
-  deviceScaleFactor: 2,    // For retina images
-  transparent: false,      // PNG only
-  quality: 90              // JPEG/WebP quality (1-100)
+  templateId: 'template-uid',
+  variables: { title: 'My Post', author: 'Ada' },
+  format: 'png',  // optional: 'png' | 'jpg' | 'jpeg' | 'webp' | 'pdf' (default: png)
+  quality: 0.9,   // optional render quality, 0.1–1.0 (default: 0.9)
+  width: 1200,    // optional
+  height: 630,    // optional
 });
 
-// Result
+// The response is a results[] envelope. `result.url` is a convenience
+// accessor for results[0]?.url.
+console.log(result.url);
+console.log(result.results[0]); // { layout, url, width, height, format, name, id, createdAt }
+```
+
+The response shape:
+
+```typescript
 {
-  imageUrl: 'https://cdn.pictify.io/renders/abc123.png',
-  renderId: 'abc123',
-  width: 1200,
-  height: 630,
-  size: 45678,
-  format: 'png',
-  renderTime: 432
+  results: RenderResultItem[];   // one entry per rendered layout
+  errors: RenderErrorEntry[];    // { layout, error } for any failed layout
+  totalLayouts: number;
+  totalRendered: number;
+  totalErrors: number;
+  templateUid: string;
+  url: string | undefined;       // convenience getter == results[0]?.url
 }
 ```
 
-### Layout Variants
+### `renderLayouts(options)`
 
-Templates can have multiple layout variants (e.g. landscape, square, story) created via AI Resize in the Pictify editor. You can render a specific layout or multiple layouts in a single call.
+Render multiple layout variants of a template in one call. `POST /templates/:uid/render` with `layouts`.
+
+Templates can have layout variants (e.g. `square`, `story`) created via AI Resize in the Pictify editor. Use `default` for the base layout. Missing or invalid layouts come back in `errors[]` rather than throwing.
 
 ```typescript
-// Render a single layout variant
-const result = await pictify.render({
-  templateId: 'template-id',
+const result = await pictify.renderLayouts({
+  templateId: 'template-uid',
   variables: { title: 'Hello World' },
-  layout: 'twitter-post'
+  layouts: ['default', 'square', 'story'], // max 20
 });
 
-console.log(result.results[0].url);  // URL for the twitter-post variant
-
-// Render multiple layout variants at once
-const multi = await pictify.render({
-  templateId: 'template-id',
-  variables: { title: 'Hello World' },
-  layouts: ['default', 'twitter-post', 'instagram-story']
-});
-
-for (const item of multi.results) {
+for (const item of result.results) {
   console.log(`${item.layout}: ${item.url} (${item.width}x${item.height})`);
 }
-```
-
-The render response always includes a `results` array of `RenderResultItem` objects, each containing `layout`, `url`, `width`, `height`, and `format`. For backward compatibility, `result.imageUrl` and `result.url` return the URL of the first result.
-
-### renderBatch(options)
-
-Generate multiple images in a single request.
-
-```typescript
-const batch = await pictify.renderBatch({
-  templateId: 'template-id',
-  items: [
-    { variables: { title: 'Image 1' } },
-    { variables: { title: 'Image 2' } },
-    { variables: { title: 'Image 3' } }
-  ],
-  format: 'png'
-});
-
-// Each item contains a nested results array (one entry per layout)
-for (const item of batch.results) {
-  console.log(`Item ${item.index}: success=${item.success}`);
-  for (const r of item.results) {
-    console.log(`  ${r.layout} (${r.width}x${r.height}): ${r.url}`);
-  }
+for (const err of result.errors) {
+  console.log(`${err.layout} failed: ${err.error}`);
 }
 ```
 
-#### Batch with layouts
+### `renderGif(options)`
 
-Pass `layout` for a single variant or `layouts` for multiple variants across all batch items:
+Render an animated GIF from raw HTML, a live URL, or a template. `POST /gif`. Provide exactly one source.
 
 ```typescript
-// Single layout for all batch items
-const batchSingle = await pictify.renderBatch({
-  templateId: 'template-id',
-  items: [
-    { variables: { title: 'Card 1' } },
-    { variables: { title: 'Card 2' } }
-  ],
-  layout: 'twitter-post'
+const gif = await pictify.renderGif({
+  html: '<style>@keyframes p{...}</style><div class="anim">Hi</div>',
+  // or: url: 'https://example.com'
+  // or: templateId: 'template-uid', variables: { name: 'Ada' }
+  width: 400,         // optional (default: 800)
+  height: 200,        // optional (default: 600)
+  quality: 'medium',  // optional: 'low' | 'medium' | 'high' (default: medium)
 });
 
-// Multiple layouts for all batch items
-const batchMulti = await pictify.renderBatch({
-  templateId: 'template-id',
-  items: [
-    { variables: { title: 'Card 1' } },
-    { variables: { title: 'Card 2' } }
-  ],
-  layouts: ['default', 'twitter-post']
+// Result: { url, uid, width, height, animationLength }
+console.log(gif.url);
+```
+
+> The source HTML/URL must contain motion (e.g. a CSS animation). Static content produces no frames and returns an error.
+
+### `renderBatch(options)` + `getBatchResults(batchId)`
+
+Submit an async batch render of a template across many variable sets. `POST /templates/:uid/batch-render` returns immediately with a `batchId`; poll `getBatchResults` to track progress.
+
+```typescript
+const job = await pictify.renderBatch({
+  templateId: 'template-uid',
+  variableSets: [
+    { name: 'Ada', company: 'Pictify' },
+    { name: 'Grace', company: 'Pictify' },
+  ], // max 100 per batch
+  format: 'png',     // optional
+  quality: 0.9,      // optional, 0.1–1.0
+  concurrency: 5,    // optional, 1–10 (default: 5)
+  // layout: 'square' or layouts: ['default', 'square'] — optional
 });
 
-// Access per-item, per-layout results
-for (const item of batchMulti.results) {
-  for (const r of item.results) {
-    console.log(`Item ${item.index} / ${r.layout}: ${r.url}`);
-  }
-  for (const e of item.errors) {
-    console.log(`Item ${item.index} / ${e.layout} failed: ${e.error}`);
-  }
+// { batchId, status, totalItems }
+console.log(job.batchId);
+
+// Poll for progress.
+const status = await pictify.getBatchResults(job.batchId);
+console.log(status.status);          // 'pending' | 'processing' | 'completed' | 'partial' | 'failed' | 'cancelled'
+console.log(status.completedItems, 'of', status.totalItems);
+for (const item of status.results) {
+  console.log(`item ${item.index}: success=${item.success}`);
 }
 ```
 
-### renderStream(options)
+> **Rendered URLs are not returned by the poll endpoint** — `getBatchResults` reports per-item `{ index, success, variables }` (and `error` on failures). Final image URLs are delivered via the `render.completed` webhook. Subscribe to webhooks to collect batch output.
 
-Get image as a readable stream.
+### `getTemplate(templateId)`
+
+Get a single template by its UID. `GET /templates/:uid`.
 
 ```typescript
-import fs from 'fs';
+const template = await pictify.getTemplate('template-uid');
 
-const stream = await pictify.renderStream({
-  templateId: 'template-id',
-  variables: { title: 'Streamed Image' }
+// { uid, name, html, width, height, engine, outputFormat,
+//   variables: string[], variableDefinitions: [...], createdAt, ... }
+console.log(template.uid, template.name);
+```
+
+### `listTemplates(options)`
+
+List templates in your account. `GET /templates`.
+
+```typescript
+const { templates, pagination } = await pictify.listTemplates({
+  page: 1,        // optional (default: 1)
+  limit: 20,      // optional, max 100 (default: 12)
+  sort: 'newest', // optional: 'newest' | 'oldest' | 'name'
 });
 
-stream.pipe(fs.createWriteStream('output.png'));
+console.log(pagination.total, 'templates');
+for (const t of templates) console.log(t.uid, t.name);
 ```
 
-### getTemplate(templateId)
+### `createTemplate(options)`
 
-Get template details and variables.
-
-```typescript
-const template = await pictify.getTemplate('template-id');
-
-// Result
-{
-  id: 'template-id',
-  name: 'OG Image Template',
-  description: 'Template for social media cards',
-  width: 1200,
-  height: 630,
-  variables: [
-    { name: 'title', type: 'string', required: true },
-    { name: 'backgroundColor', type: 'color', defaultValue: '#ffffff' }
-  ]
-}
-```
-
-### listTemplates()
-
-List all templates in your account.
+Create a template from HTML. `POST /templates`. Variables are auto-discovered from `{{variableName}}` tokens in the HTML body.
 
 ```typescript
-const templates = await pictify.listTemplates();
+const template = await pictify.createTemplate({
+  html: '<div>Hi {{firstName}}</div>',
+  name: 'Welcome Card',     // optional
+  width: 600,               // optional
+  height: 200,              // optional
+  variableDefinitions: [],  // optional — auto-extracted from the HTML when omitted
+  outputFormat: 'image',    // optional: 'image' | 'pdf'
+});
+
+console.log(template.uid);
 ```
 
 ## Error Handling
 
+All API errors throw a typed subclass of `PictifyError`.
+
 ```typescript
-import { Pictify, PictifyError, RateLimitError } from '@pictify/sdk';
+import {
+  Pictify,
+  PictifyError,
+  AuthenticationError,
+  TemplateNotFoundError,
+  RateLimitError,
+  QuotaExceededError,
+  RenderError,
+} from '@pictify/sdk';
 
 try {
-  const result = await pictify.render({ /* ... */ });
+  const result = await pictify.render({ templateId: 'template-uid' });
 } catch (error) {
   if (error instanceof RateLimitError) {
-    console.log('Rate limited, retry at:', error.resetAt);
+    console.log('Rate limited — slow down');
+  } else if (error instanceof QuotaExceededError) {
+    console.log('Quota exceeded — upgrade your plan');
+  } else if (error instanceof RenderError) {
+    console.error('Render/validation failed:', error.message, error.errors);
   } else if (error instanceof PictifyError) {
     console.error('Pictify error:', error.code, error.message);
   }
@@ -237,73 +278,72 @@ try {
 
 ### Error Types
 
-| Error Class | Code | Description |
-|------------|------|-------------|
-| `AuthenticationError` | `INVALID_API_KEY` | Invalid or missing API key |
-| `TemplateNotFoundError` | `TEMPLATE_NOT_FOUND` | Template does not exist |
-| `RateLimitError` | `RATE_LIMIT_EXCEEDED` | Too many requests |
-| `QuotaExceededError` | `QUOTA_EXCEEDED` | Monthly quota exceeded |
-| `RenderError` | `RENDER_FAILED` | Rendering failed |
-| `NetworkError` | `NETWORK_ERROR` | Network request failed |
-| `TimeoutError` | `TIMEOUT` | Request timed out |
+| Error Class | Code | HTTP | Description |
+|------------|------|------|-------------|
+| `AuthenticationError` | `INVALID_API_KEY` | 401 | Invalid or missing API key |
+| `QuotaExceededError` | `QUOTA_EXCEEDED` | 402 / 429 | Render quota exceeded |
+| `TemplateNotFoundError` | `TEMPLATE_NOT_FOUND` | 404 | Template (or batch job) not found |
+| `RenderError` | `RENDER_FAILED` | 422 (and other 4xx) | Render or input validation failed (`error.errors` holds field-level details) |
+| `RateLimitError` | `RATE_LIMIT_EXCEEDED` | 429 | Too many requests |
+| `ServerError` | `SERVER_ERROR` | 5xx | Server-side failure |
+| `NetworkError` | `NETWORK_ERROR` | — | Network request failed |
+| `TimeoutError` | `TIMEOUT` | — | Request timed out |
 
 ## CommonJS Support
 
 ```javascript
 const { Pictify } = require('@pictify/sdk');
 
-const pictify = new Pictify({
-  apiKey: process.env.PICTIFY_API_KEY
-});
+const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY });
 ```
 
 ## Examples
 
-### Express.js API Route
+### Express.js OG-image route
 
 ```typescript
 import express from 'express';
 import { Pictify } from '@pictify/sdk';
 
 const app = express();
-const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY });
+const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY! });
 
 app.get('/og-image', async (req, res) => {
-  const { title, description } = req.query;
+  const { title, description } = req.query as Record<string, string>;
 
   const result = await pictify.render({
-    templateId: 'og-template',
-    variables: { title, description }
+    templateId: 'og-template-uid',
+    variables: { title, description },
   });
 
-  res.redirect(result.imageUrl);
+  res.redirect(result.url!);
 });
 ```
 
-### Next.js API Route
+### Next.js route handler
 
 ```typescript
-// pages/api/og.ts
+// app/api/og/route.ts
 import { Pictify } from '@pictify/sdk';
-import type { NextApiRequest, NextApiResponse } from 'next';
+import { NextRequest, NextResponse } from 'next/server';
 
-const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY });
+const pictify = new Pictify({ apiKey: process.env.PICTIFY_API_KEY! });
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+export async function GET(req: NextRequest) {
+  const title = req.nextUrl.searchParams.get('title') ?? '';
+
   const result = await pictify.render({
-    templateId: 'og-template',
-    variables: req.query,
-    download: true
+    templateId: 'og-template-uid',
+    variables: { title },
   });
 
-  res.setHeader('Content-Type', 'image/png');
-  res.send(result.buffer);
+  return NextResponse.redirect(result.url!);
 }
 ```
 
 ## License
 
-MIT - see [LICENSE](LICENSE) for details.
+MIT — see [LICENSE](LICENSE) for details.
 
 ## Links
 

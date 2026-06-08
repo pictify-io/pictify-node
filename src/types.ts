@@ -13,76 +13,101 @@ export interface PictifyConfig {
 }
 
 /**
- * Image output formats supported by Pictify
+ * Image output formats supported by Pictify template renders.
+ * The `/image` endpoint additionally accepts these via `format` (mapped to `fileExtension`).
  */
-export type ImageFormat = 'png' | 'jpg' | 'jpeg' | 'webp' | 'gif' | 'pdf';
+export type ImageFormat = 'png' | 'jpg' | 'jpeg' | 'webp' | 'pdf';
 
 /**
- * Options for rendering an image
+ * GIF quality presets accepted by the `/gif` endpoint.
+ */
+export type GifQuality = 'low' | 'medium' | 'high';
+
+/**
+ * Options for rendering an image directly from HTML (`POST /image`).
+ */
+export interface RenderHtmlOptions {
+  /** Raw HTML content to render */
+  html: string;
+  /**
+   * Optional CSS. Injected into the HTML inside a <style> tag before rendering,
+   * as the `/image` endpoint accepts a single `html` field only.
+   */
+  css?: string;
+  /** Output width in pixels (default: 1280) */
+  width?: number;
+  /** Output height in pixels (default: 720) */
+  height?: number;
+  /** CSS selector to crop the screenshot to a specific element */
+  selector?: string;
+  /** Output format — mapped to `fileExtension` (default: png) */
+  format?: ImageFormat;
+}
+
+/**
+ * Options for screenshotting a live URL (`POST /image` with `url`).
+ */
+export interface RenderUrlOptions {
+  /** The URL to screenshot */
+  url: string;
+  /** Output width in pixels (default: 1280) */
+  width?: number;
+  /** Output height in pixels (default: 720) */
+  height?: number;
+  /** CSS selector to crop the screenshot to a specific element */
+  selector?: string;
+  /** Output format — mapped to `fileExtension` (default: png) */
+  format?: ImageFormat;
+}
+
+/**
+ * Result of an `/image` render (renderHtml / renderUrl).
+ */
+export interface ImageResult {
+  /** CDN URL of the rendered image */
+  url: string;
+  /** Unique image ID */
+  id: string;
+  /** ISO timestamp of when the image was created */
+  createdAt: string;
+}
+
+/**
+ * Options for rendering a single image from a template (`POST /templates/:uid/render`).
  */
 export interface RenderOptions {
-  /** The ID of the template to use */
+  /** The UID of the template to render */
   templateId: string;
   /** Variables to inject into the template */
   variables?: Record<string, unknown>;
-  /** Output format (default: png) */
+  /** Output format (default: png; `pdf` is supported) */
   format?: ImageFormat;
-  /** Output width in pixels */
-  width?: number;
-  /** Output height in pixels */
-  height?: number;
-  /** Whether to return the image as a buffer instead of a URL */
-  download?: boolean;
-  /** Device scale factor for retina images (default: 1) */
-  deviceScaleFactor?: number;
-  /** Transparent background (PNG only) */
-  transparent?: boolean;
-  /** Quality for JPEG/WebP (1-100, default: 90) */
+  /** Render quality for raster/JPEG output (0.1–1.0, default: 0.9) */
   quality?: number;
-  /** Layout variant name to render (renders a single layout) */
-  layout?: string;
-  /** Array of layout variant names to render (renders multiple layouts) */
-  layouts?: string[];
-}
-
-/**
- * Options for batch rendering
- */
-export interface BatchRenderOptions {
-  /** The ID of the template to use */
-  templateId: string;
-  /** Array of items to render */
-  items: BatchItem[];
-  /** Output format for all items (default: png) */
-  format?: ImageFormat;
-  /** Output width for all items */
+  /** Output width in pixels (10–4096) */
   width?: number;
-  /** Output height for all items */
+  /** Output height in pixels (10–4096) */
   height?: number;
-  /** Layout variant to use for all batch items. Omit for default layout. */
+  /** Render a single named layout variant */
   layout?: string;
-  /** Array of layout variant names to render for all batch items. */
+  /** Render multiple named layout variants (max 20). Use `default` for the base layout. */
   layouts?: string[];
 }
 
 /**
- * Individual item in a batch render request
+ * Options for rendering multiple layout variants of a template in one call.
  */
-export interface BatchItem {
-  /** Variables for this specific render */
-  variables: Record<string, unknown>;
-  /** Optional filename for this render */
-  filename?: string;
+export interface RenderLayoutsOptions extends Omit<RenderOptions, 'layout'> {
+  /** Array of layout variant names to render (max 20). Use `default` for the base layout. */
+  layouts: string[];
 }
 
 /**
- * Individual rendered item in a layout-aware render response
+ * A single rendered item in a template render response.
  */
 export interface RenderResultItem {
-  /** Layout variant name (e.g. "landscape", "square", "story") */
+  /** Layout variant name (e.g. "default", "square", "story") */
   layout: string;
-  /** Human-readable name for this variant */
-  name: string;
   /** CDN URL of the rendered image */
   url: string;
   /** Width of the rendered image in pixels */
@@ -91,25 +116,29 @@ export interface RenderResultItem {
   height: number;
   /** Output format */
   format: ImageFormat;
+  /** Human-readable name for this variant */
+  name: string;
   /** Unique render ID for this item */
   id: string;
+  /** ISO timestamp of when this item was created */
+  createdAt: string;
 }
 
 /**
- * Error entry returned when a specific layout fails to render
+ * Error entry returned when a specific layout fails to render.
  */
 export interface RenderErrorEntry {
   /** Layout variant name that failed */
   layout: string;
   /** Error message */
-  message: string;
+  error: string;
 }
 
 /**
- * Result of a render operation.
+ * Result of a template render (`render` / `renderLayouts`).
  *
- * The API returns a layout-aware response with `results[]`.
- * For backward compatibility, `url` returns the URL of the first result.
+ * The API returns a `results[]` envelope. The convenience getter `url` returns
+ * the URL of the first result, or `undefined` if nothing rendered.
  */
 export interface RenderResult {
   /** Array of successfully rendered items */
@@ -124,195 +153,236 @@ export interface RenderResult {
   totalErrors: number;
   /** Template UID used for this render */
   templateUid: string;
+  /** Convenience accessor — URL of the first rendered item (`results[0]?.url`) */
+  readonly url: string | undefined;
+}
 
-  // --- Legacy / backward-compat fields ---
+/**
+ * Options for rendering an animated GIF (`POST /gif`).
+ *
+ * Provide exactly one source: `html`, `url`, or `templateId` (+ optional `variables`).
+ */
+export interface GifRenderOptions {
+  /** Raw HTML to render into a GIF (must contain CSS animation / motion) */
+  html?: string;
+  /** A live URL to capture motion from */
+  url?: string;
+  /** A template UID to render into a GIF */
+  templateId?: string;
+  /** Variables to inject when using `templateId` */
+  variables?: Record<string, unknown>;
+  /** Output width in pixels (default: 800) */
+  width?: number;
+  /** Output height in pixels (default: 600) */
+  height?: number;
+  /** Quality preset (default: medium) */
+  quality?: GifQuality;
+}
 
-  /** @deprecated Use results[0].url instead. URL of the first rendered image. */
+/**
+ * Result of a GIF render (`renderGif`). Flattened from the API's `{ gif: {...} }` envelope.
+ */
+export interface GifRenderResult {
+  /** CDN URL of the rendered GIF */
   url: string;
-  /** URL of the generated image (if download was false) */
-  imageUrl?: string;
-  /** Image data as Buffer (if download was true) */
-  buffer?: Buffer;
-  /** Unique render ID */
-  renderId: string;
-  /** Width of the generated image */
+  /** Unique GIF ID */
+  uid: string;
+  /** Width of the rendered GIF in pixels */
   width: number;
-  /** Height of the generated image */
+  /** Height of the rendered GIF in pixels */
   height: number;
-  /** File size in bytes */
-  size: number;
-  /** Format of the generated image */
-  format: ImageFormat;
-  /** Time taken to render in milliseconds */
-  renderTime: number;
+  /** Animation length in milliseconds */
+  animationLength: number;
 }
 
 /**
- * Individual batch item result containing per-layout renders
+ * Options for an async batch render (`POST /templates/:uid/batch-render`).
  */
-export interface BatchItemResult {
-  /** Zero-based index of this item in the batch */
-  index: number;
-  /** Whether this batch item rendered successfully */
-  success: boolean;
-  /** Variable names used for this item */
-  variables: string[];
-  /** Rendered images, one per requested layout */
-  results: RenderResultItem[];
-  /** Errors for layouts that failed to render for this item */
-  errors: BatchItemError[];
+export interface BatchRenderOptions {
+  /** The UID of the template to render */
+  templateId: string;
+  /** Array of variable sets — one render per set (max 100) */
+  variableSets: Array<Record<string, unknown>>;
+  /** Output format (default: png) */
+  format?: ImageFormat;
+  /** Render quality for raster/JPEG output (0.1–1.0, default: 0.9) */
+  quality?: number;
+  /** Maximum parallel renders (1–10, default: 5) */
+  concurrency?: number;
+  /** Render a single named layout variant for every item */
+  layout?: string;
+  /** Render multiple named layout variants for every item (max 20) */
+  layouts?: string[];
 }
 
 /**
- * Error for a specific layout within a batch item
- */
-export interface BatchItemError {
-  /** Layout variant name that failed */
-  layout: string;
-  /** Error message */
-  error: string;
-}
-
-/**
- * Result of a batch render operation
+ * Result of submitting a batch render. The job runs asynchronously — poll
+ * {@link Pictify.getBatchResults} with the returned `batchId` to track progress.
  */
 export interface BatchRenderResult {
-  /** Array of individual batch item results */
-  results: BatchItemResult[];
-  /** Total time taken for the batch */
-  totalTime: number;
-  /** Number of successful renders */
-  successCount: number;
-  /** Number of failed renders */
-  failedCount: number;
+  /** Unique batch job ID — pass to `getBatchResults` */
+  batchId: string;
+  /** Initial job status (typically "pending") */
+  status: string;
+  /** Total number of items queued */
+  totalItems: number;
+  /** Human-readable status message */
+  message?: string;
 }
 
 /**
- * Template information
+ * Status of a single item within a batch job.
+ *
+ * NOTE: batch results do NOT include rendered URLs — those are delivered via the
+ * `render.completed` webhook. Each item reports only its index, success, and
+ * the variable names it used (plus an `error` message on failure).
+ */
+export interface BatchItemStatus {
+  /** Zero-based index of this item in the batch */
+  index: number;
+  /** Whether this item rendered successfully */
+  success: boolean;
+  /** Variable names used for this item */
+  variables?: string[];
+  /** Error message (present on failed items) */
+  error?: string;
+}
+
+/**
+ * Full status + progress of a batch job (`GET /templates/batch/:batchId/results`).
+ */
+export interface BatchResults {
+  /** Unique batch job ID */
+  batchId: string;
+  /** Current job status */
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'partial' | 'cancelled';
+  /** Completion percentage (0–100) */
+  progress: number;
+  /** Total number of items in the batch */
+  totalItems: number;
+  /** Number of items completed so far */
+  completedItems: number;
+  /** Number of items that failed */
+  failedItems: number;
+  /** Per-item success records (no URLs — see {@link BatchItemStatus}) */
+  results: BatchItemStatus[];
+  /** Per-item failure records */
+  errors: BatchItemStatus[];
+  /** ISO timestamp of when the batch was created */
+  createdAt?: string;
+  /** ISO timestamp of when processing started */
+  startedAt?: string;
+  /** ISO timestamp of when the batch completed */
+  completedAt?: string;
+}
+
+/**
+ * A variable definition declared on a template.
+ */
+export interface TemplateVariableDefinition {
+  /** Variable name (referenced in the template as `{{name}}`) */
+  name: string;
+  /** Variable type */
+  type?: string;
+  /** Default value used when the variable is not supplied */
+  defaultValue?: unknown;
+  /** Human-readable description */
+  description?: string;
+  /** Validation rules (e.g. `{ required, minLength, maxLength }`) */
+  validation?: Record<string, unknown>;
+  /** Additional engine-specific fields */
+  [key: string]: unknown;
+}
+
+/**
+ * Template information returned by `getTemplate` / `createTemplate` / `listTemplates`.
+ *
+ * The API keys templates by `uid` (not `id`) and declares variables in
+ * `variableDefinitions`. Additional fields are passed through.
  */
 export interface Template {
   /** Unique template ID */
-  id: string;
+  uid: string;
   /** Template name */
-  name: string;
-  /** Template description */
-  description?: string;
-  /** Default width */
-  width: number;
-  /** Default height */
-  height: number;
-  /** Variables defined in the template */
-  variables: TemplateVariable[];
-  /** Preview URL */
-  previewUrl?: string;
+  name?: string;
+  /** Raw HTML body (for html-engine templates) */
+  html?: string;
+  /** Default width in pixels */
+  width?: number;
+  /** Default height in pixels */
+  height?: number;
+  /** Rendering engine ("html" | "fabric") */
+  engine?: string;
+  /** Output format ("image" | "pdf") */
+  outputFormat?: string;
+  /** Legacy flat list of variable names discovered in the template body */
+  variables?: string[];
+  /** Structured variable definitions */
+  variableDefinitions?: TemplateVariableDefinition[];
+  /** Thumbnail URL */
+  thumbnail?: string;
   /** Creation timestamp */
-  createdAt: string;
+  createdAt?: string;
   /** Last update timestamp */
-  updatedAt: string;
+  updatedAt?: string;
+  /** Additional pass-through fields */
+  [key: string]: unknown;
 }
 
 /**
- * Template variable definition
+ * Options for listing templates (`GET /templates`).
  */
-export interface TemplateVariable {
-  /** Variable name */
-  name: string;
-  /** Variable type */
-  type: 'string' | 'number' | 'boolean' | 'image' | 'color';
-  /** Default value */
-  defaultValue?: unknown;
-  /** Whether the variable is required */
-  required: boolean;
-  /** Description of the variable */
-  description?: string;
+export interface ListTemplatesOptions {
+  /** Page number (1-based, default: 1) */
+  page?: number;
+  /** Items per page (max 100, default: 12) */
+  limit?: number;
+  /** Sort order (default: newest) */
+  sort?: 'newest' | 'oldest' | 'name';
 }
 
 /**
- * Options for rendering HTML directly (without a template)
+ * Pagination metadata returned by `listTemplates`.
  */
-export interface HTMLRenderOptions {
-  /** Raw HTML content to render */
+export interface Pagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasPrev: boolean;
+}
+
+/**
+ * Result of listing templates.
+ */
+export interface ListTemplatesResult {
+  /** Templates on this page */
+  templates: Template[];
+  /** Pagination metadata */
+  pagination: Pagination;
+}
+
+/**
+ * Options for creating a template (`POST /templates`).
+ */
+export interface CreateTemplateOptions {
+  /** Raw HTML body. Variables are auto-discovered from `{{variableName}}` tokens. */
   html: string;
-  /** Optional CSS to apply */
-  css?: string;
-  /** Output format (default: png) */
-  format?: ImageFormat;
-  /** Output width in pixels (default: 1200) */
+  /** Template name */
+  name?: string;
+  /** Default width in pixels */
   width?: number;
-  /** Output height in pixels (default: 630) */
+  /** Default height in pixels */
   height?: number;
-  /** Device scale factor for retina images (default: 1) */
-  deviceScaleFactor?: number;
-  /** Transparent background (PNG only) */
-  transparent?: boolean;
-  /** Quality for JPEG/WebP (1-100, default: 90) */
-  quality?: number;
-  /** Whether to return the image as a buffer instead of a URL */
-  download?: boolean;
+  /** Explicit variable definitions (auto-extracted from HTML when omitted) */
+  variableDefinitions?: TemplateVariableDefinition[];
+  /** Output format ("image" | "pdf", default: image) */
+  outputFormat?: string;
 }
 
 /**
- * Options for rendering a GIF animation
- */
-export interface GIFRenderOptions {
-  /** The ID of the template to use (if using template) */
-  templateId?: string;
-  /** Raw HTML content to render (if not using template) */
-  html?: string;
-  /** Optional CSS to apply (when using html) */
-  css?: string;
-  /** Array of frame configurations */
-  frames: GIFFrame[];
-  /** Output width in pixels */
-  width?: number;
-  /** Output height in pixels */
-  height?: number;
-  /** Delay between frames in milliseconds (default: 100) */
-  delay?: number;
-  /** Number of times to loop (0 = infinite, default: 0) */
-  loop?: number;
-  /** Quality (1-100, default: 80) */
-  quality?: number;
-}
-
-/**
- * Individual frame in a GIF animation
- */
-export interface GIFFrame {
-  /** Variables for this frame (when using template) */
-  variables?: Record<string, unknown>;
-  /** HTML content for this frame (when using raw HTML) */
-  html?: string;
-  /** Delay for this specific frame in ms (overrides global delay) */
-  delay?: number;
-}
-
-/**
- * Result of a GIF render operation
- */
-export interface GIFRenderResult {
-  /** URL of the generated GIF */
-  gifUrl?: string;
-  /** GIF data as Buffer (if download was true) */
-  buffer?: Buffer;
-  /** Unique render ID */
-  renderId: string;
-  /** Width of the generated GIF */
-  width: number;
-  /** Height of the generated GIF */
-  height: number;
-  /** File size in bytes */
-  size: number;
-  /** Number of frames */
-  frameCount: number;
-  /** Total duration in milliseconds */
-  duration: number;
-  /** Time taken to render in milliseconds */
-  renderTime: number;
-}
-
-/**
- * Error codes returned by the API
+ * Error codes returned by the SDK.
  */
 export type PictifyErrorCode =
   | 'INVALID_API_KEY'
@@ -321,10 +391,7 @@ export type PictifyErrorCode =
   | 'RENDER_FAILED'
   | 'RATE_LIMIT_EXCEEDED'
   | 'QUOTA_EXCEEDED'
-  | 'INVALID_FORMAT'
-  | 'INVALID_DIMENSIONS'
-  | 'INVALID_HTML'
-  | 'INVALID_FRAMES'
+  | 'SERVER_ERROR'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
   | 'UNKNOWN_ERROR';
