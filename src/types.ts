@@ -381,6 +381,106 @@ export interface CreateTemplateOptions {
   outputFormat?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Video templates
+// ---------------------------------------------------------------------------
+
+/**
+ * A video template. `kind` is `"timeline"` (built in the visual studio) or
+ * `"tsx"` (a single-file Remotion scene). Both render identically. Kept
+ * permissive: unknown engine fields pass through.
+ */
+export interface VideoTemplate {
+  uid: string;
+  name: string;
+  kind: 'timeline' | 'tsx' | string;
+  width: number;
+  height: number;
+  fps: number;
+  durationInFrames: number;
+  posterUrl?: string;
+  status?: string;
+  variableDefinitions?: TemplateVariableDefinition[];
+  [key: string]: unknown;
+}
+
+export interface VideoTemplateVariables {
+  templateUid: string;
+  templateName: string;
+  kind: string;
+  variables: TemplateVariableDefinition[];
+  /** Every variable name the document actually references */
+  referenced: string[];
+}
+
+export interface RenderVideoOptions {
+  /** The video template uid. Use `listVideoTemplates()` to find one. */
+  templateId: string;
+  /** Variables as key-value pairs; omitted variables render their defaults */
+  variables?: Record<string, unknown>;
+  /**
+   * Output format. `"gif"` is a palette-optimised animated GIF capped at
+   * 15fps / 720px wide — the same render, encoded for places an MP4 cannot
+   * autoplay. Default `"mp4"`.
+   */
+  format?: 'mp4' | 'gif';
+  /** Per-call timeout in ms. Video renders take minutes; default 300000. */
+  timeoutMs?: number;
+}
+
+export interface RenderVideoResult {
+  /** Hosted URL of the finished file */
+  url: string;
+  durationInFrames: number;
+  /** What was actually produced: "mp4" or "gif" */
+  format: string;
+}
+
+export interface GenerateVideoTemplateOptions {
+  /** What the video is for, with any mood/style guidance (max 2000 chars) */
+  prompt: string;
+  /** Canvas width in pixels (default 1080) */
+  width?: number;
+  /** Canvas height in pixels (default 1080) */
+  height?: number;
+  /** Video length in seconds, 1-60 (default 8) */
+  durationSeconds?: number;
+  /** Optional brand color (hex) to build the palette around */
+  brandColor?: string;
+  /** Per-call timeout in ms. Generation takes 30-60s; default 180000. */
+  timeoutMs?: number;
+}
+
+export interface GenerateVideoTemplateResult {
+  template: VideoTemplate;
+  /** A rendered preview frame of the generated scene */
+  previewUrl: string | null;
+}
+
+export interface CreateVideoTemplateOptions {
+  /** Template name shown in the dashboard */
+  name: string;
+  /**
+   * The complete single-file Remotion scene source. Must export a zod
+   * `schema` (flat fields with defaults — they become the template's
+   * variables) and a default React component; imports limited to
+   * `remotion`, `react` and `zod`. Compile-validated server-side BEFORE
+   * saving: invalid source rejects with the compiler errors and creates
+   * nothing, so a retry cannot leave broken templates behind.
+   */
+  tsx: string;
+  /** Canvas width in pixels (default 1080) */
+  width?: number;
+  /** Canvas height in pixels (default 1080) */
+  height?: number;
+  /** Frames per second (default 30) */
+  fps?: number;
+  /** Video length in seconds (default 8) */
+  durationSeconds?: number;
+  /** Per-call timeout in ms. The compile gate bundles the scene; default 180000. */
+  timeoutMs?: number;
+}
+
 /**
  * Error codes returned by the SDK.
  */

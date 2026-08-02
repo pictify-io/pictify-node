@@ -443,3 +443,74 @@ describe('Pictify Client', () => {
     });
   });
 });
+
+describe('video templates', () => {
+  it('listVideoTemplates GETs /video/templates and unwraps { templates }', async () => {
+    const mockFetch = createMockFetch([
+      { status: 200, body: { templates: [{ uid: 'v1', name: 'Promo', kind: 'tsx' }] } },
+    ]);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key' });
+    const templates = await client.listVideoTemplates();
+
+    expect(urlOf(mockFetch)).toBe('https://api.pictify.io/video/templates');
+    expect(templates).toHaveLength(1);
+    expect(templates[0].uid).toBe('v1');
+  });
+
+  it('renderVideo POSTs variables and format to the render path', async () => {
+    const mockFetch = createMockFetch([
+      { status: 200, body: { url: 'https://media.pictify.io/x.gif', durationInFrames: 240, format: 'gif' } },
+    ]);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key' });
+    const result = await client.renderVideo({
+      templateId: 'v1',
+      variables: { title: 'Hi' },
+      format: 'gif',
+    });
+
+    expect(urlOf(mockFetch)).toBe('https://api.pictify.io/video/templates/v1/render');
+    const body = bodyOf(mockFetch);
+    expect(body.variables).toEqual({ title: 'Hi' });
+    expect(body.format).toBe('gif');
+    expect(result.format).toBe('gif');
+  });
+
+  it('createVideoTemplate computes durationInFrames from seconds and unwraps { template }', async () => {
+    const mockFetch = createMockFetch([
+      { status: 200, body: { template: { uid: 'v2', name: 'Own scene', kind: 'tsx' } } },
+    ]);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key' });
+    const template = await client.createVideoTemplate({
+      name: 'Own scene',
+      tsx: 'export default () => null',
+      fps: 30,
+      durationSeconds: 8,
+    });
+
+    const body = bodyOf(mockFetch);
+    expect(body.kind).toBe('tsx');
+    expect(body.durationInFrames).toBe(240);
+    expect(body.status).toBe('draft');
+    expect(template.uid).toBe('v2');
+  });
+
+  it('generateVideoTemplate POSTs the prompt and returns template + preview', async () => {
+    const mockFetch = createMockFetch([
+      { status: 200, body: { template: { uid: 'v3' }, previewUrl: 'https://media.pictify.io/p.png' } },
+    ]);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key' });
+    const result = await client.generateVideoTemplate({ prompt: 'A launch teaser' });
+
+    expect(urlOf(mockFetch)).toBe('https://api.pictify.io/video/templates/generate');
+    expect(bodyOf(mockFetch).prompt).toBe('A launch teaser');
+    expect(result.previewUrl).toContain('p.png');
+  });
+});
