@@ -15,6 +15,13 @@ import {
   ListTemplatesOptions,
   ListTemplatesResult,
   CreateTemplateOptions,
+  VideoTemplate,
+  VideoTemplateVariables,
+  RenderVideoOptions,
+  RenderVideoResult,
+  GenerateVideoTemplateOptions,
+  GenerateVideoTemplateResult,
+  CreateVideoTemplateOptions,
 } from './types';
 import {
   PictifyError,
@@ -320,6 +327,7 @@ export class Pictify {
     if (options.page !== undefined) query.set('page', String(options.page));
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     if (options.sort !== undefined) query.set('sort', options.sort);
+    if (options.outputFormat !== undefined) query.set('outputFormat', options.outputFormat);
     const qs = query.toString();
 
     return this.request<ListTemplatesResult>(`/templates${qs ? `?${qs}` : ''}`, {
@@ -360,6 +368,116 @@ export class Pictify {
   }
 
   // ---------------------------------------------------------------------------
+  // Video templates
+  // ---------------------------------------------------------------------------
+
+  /**
+   * List your video templates.
+   *
+   * `GET /video/templates` — unwraps the `{ templates }` envelope.
+   */
+  async listVideoTemplates(): Promise<VideoTemplate[]> {
+    const response = await this.request<{ templates: VideoTemplate[] }>('/video/templates', {
+      method: 'GET',
+    });
+    return response.templates || [];
+  }
+
+  /**
+   * A video template's variable definitions — what you can set when
+   * rendering it. Call before `renderVideo` to know what to pass.
+   */
+  async getVideoTemplateVariables(templateId: string): Promise<VideoTemplateVariables> {
+    return this.request<VideoTemplateVariables>(
+      `/video/templates/${encodeURIComponent(templateId)}/variables`,
+      { method: 'GET' }
+    );
+  }
+
+  /**
+   * Render a video template to MP4 — or an animated GIF — with variables.
+   *
+   * The request WAITS for the finished file (up to a few minutes) and
+   * returns its hosted URL. Each render consumes one video credit.
+   *
+   * @example
+   * ```typescript
+   * const video = await pictify.renderVideo({
+   *   templateId: 'abc123',
+   *   variables: { title: 'Welcome, Maya!' },
+   *   format: 'gif',
+   * });
+   * console.log(video.url);
+   * ```
+   */
+  async renderVideo(options: RenderVideoOptions): Promise<RenderVideoResult> {
+    return this.request<RenderVideoResult>(
+      `/video/templates/${encodeURIComponent(options.templateId)}/render`,
+      {
+        method: 'POST',
+        body: { variables: options.variables, format: options.format },
+        timeoutMs: options.timeoutMs ?? 300_000,
+      }
+    );
+  }
+
+  /**
+   * Generate a new video template from a prompt using AI.
+   *
+   * The service designs a motion brief, writes the scene as code, compiles
+   * it, renders preview frames and reviews them visually — then saves a
+   * draft template whose texts, colors and optional image are editable
+   * variables. Takes 30-60 seconds; metered as one render.
+   */
+  async generateVideoTemplate(
+    options: GenerateVideoTemplateOptions
+  ): Promise<GenerateVideoTemplateResult> {
+    return this.request<GenerateVideoTemplateResult>('/video/templates/generate', {
+      method: 'POST',
+      body: {
+        prompt: options.prompt,
+        // Explicit defaults: the documented default is 8s/1080², and leaving
+        // them undefined would silently fall through to different backend
+        // defaults.
+        width: options.width ?? 1080,
+        height: options.height ?? 1080,
+        durationSeconds: options.durationSeconds ?? 8,
+        brandColor: options.brandColor,
+      },
+      timeoutMs: options.timeoutMs ?? 180_000,
+    });
+  }
+
+  /**
+   * Upload a Remotion scene you wrote as a new video template.
+   *
+   * The source passes a compile gate BEFORE anything is saved: invalid tsx
+   * rejects with the compiler errors (`error.errors`) and creates nothing,
+   * so retrying cannot litter the account with broken templates.
+   *
+   * `POST /video/templates` — unwraps the `{ template }` envelope.
+   */
+  async createVideoTemplate(options: CreateVideoTemplateOptions): Promise<VideoTemplate> {
+    const fps = options.fps ?? 30;
+    const durationSeconds = options.durationSeconds ?? 8;
+    const response = await this.request<{ template: VideoTemplate }>('/video/templates', {
+      method: 'POST',
+      body: {
+        name: options.name,
+        kind: 'tsx',
+        tsx: options.tsx,
+        width: options.width ?? 1080,
+        height: options.height ?? 1080,
+        fps,
+        durationInFrames: Math.round(durationSeconds * fps),
+        status: 'draft',
+      },
+      timeoutMs: options.timeoutMs ?? 180_000,
+    });
+    return response.template;
+  }
+
+  // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
 
@@ -387,6 +505,8 @@ export class Pictify {
     options: {
       method: 'GET' | 'POST' | 'PUT' | 'DELETE';
       body?: Record<string, unknown>;
+      /** Per-call override — video renders legitimately run minutes. */
+      timeoutMs?: number;
     }
   ): Promise<T> {
     const response = await this.rawRequest(endpoint, options);
@@ -419,8 +539,10 @@ export class Pictify {
     options: {
       method: 'GET' | 'POST' | 'PUT' | 'DELETE';
       body?: Record<string, unknown>;
+      timeoutMs?: number;
     }
   ): Promise<Response> {
+    const timeoutMs = options.timeoutMs ?? this.timeout;
     const url = `${this.baseUrl}${endpoint}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
@@ -437,7 +559,7 @@ export class Pictify {
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), this.timeout);
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
         let response: Response;
         try {
@@ -465,14 +587,19 @@ export class Pictify {
 
         return response;
       } catch (error) {
-        if (error instanceof Error) {
-          lastError =
-            error.name === 'AbortError'
-              ? new TimeoutError()
-              : new NetworkError(error.message);
-        } else {
-          lastError = new NetworkError('Request failed');
+        /*
+         * A client-side TIMEOUT is never retried. Generation endpoints are
+         * billed, non-idempotent POSTs, and the server keeps rendering (and
+         * meters the result) after the client aborts — retrying a timed-out
+         * video render can bill the account up to retries+1 times for one
+         * call. A timeout means "still working", not "failed": surface it.
+         * Network errors (connection refused, DNS) stay retryable.
+         */
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new TimeoutError();
         }
+        lastError =
+          error instanceof Error ? new NetworkError(error.message) : new NetworkError('Request failed');
 
         if (attempt < this.retries) {
           await this.sleep(Math.pow(2, attempt) * 1000);

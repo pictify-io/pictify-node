@@ -162,8 +162,20 @@ export function createErrorFromResponse(
   statusText: string = ''
 ): PictifyError {
   const safeBody: ApiErrorBody = body || {};
+  /*
+   * The video compile gate returns 422 { errors: ["..."] } with no
+   * message/error key — those strings ARE the fix instructions, so they
+   * join into the message rather than leaving "Unprocessable Entity".
+   */
+  const joinedErrors =
+    Array.isArray(safeBody.errors) && safeBody.errors.every((e) => typeof e === 'string')
+      ? (safeBody.errors as string[]).join('; ')
+      : undefined;
   const message =
-    safeBody.error ?? safeBody.message ?? (statusText || 'An unexpected error occurred');
+    safeBody.error ??
+    safeBody.message ??
+    joinedErrors ??
+    (statusText || 'An unexpected error occurred');
   const details: Record<string, unknown> = { ...safeBody };
 
   switch (statusCode) {
