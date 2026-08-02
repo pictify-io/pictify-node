@@ -13,10 +13,18 @@ export interface PictifyConfig {
 }
 
 /**
- * Image output formats supported by Pictify template renders.
- * The `/image` endpoint additionally accepts these via `format` (mapped to `fileExtension`).
+ * Formats the `/image` endpoint accepts (mapped to `fileExtension`).
+ * NOT `pdf`: the backend silently normalises unknown values to png, so a
+ * caller asking /image for a pdf would get a PNG with no error. PDF output
+ * exists only on template renders (`TemplateRenderFormat`).
  */
-export type ImageFormat = 'png' | 'jpg' | 'jpeg' | 'webp' | 'pdf';
+export type ImageFormat = 'png' | 'jpg' | 'jpeg' | 'webp';
+
+/** Formats template render accepts — images plus `pdf`. */
+export type TemplateRenderFormat = ImageFormat | 'pdf';
+
+/** Formats batch render accepts (live-verified enum: no jpg alias, no pdf). */
+export type BatchRenderFormat = 'png' | 'jpeg' | 'webp' | 'gif';
 
 /**
  * GIF quality presets accepted by the `/gif` endpoint.
@@ -81,7 +89,7 @@ export interface RenderOptions {
   /** Variables to inject into the template */
   variables?: Record<string, unknown>;
   /** Output format (default: png; `pdf` is supported) */
-  format?: ImageFormat;
+  format?: TemplateRenderFormat;
   /** Render quality for raster/JPEG output (0.1–1.0, default: 0.9) */
   quality?: number;
   /** Output width in pixels (10–4096) */
@@ -203,8 +211,8 @@ export interface BatchRenderOptions {
   templateId: string;
   /** Array of variable sets — one render per set (max 100) */
   variableSets: Array<Record<string, unknown>>;
-  /** Output format (default: png) */
-  format?: ImageFormat;
+  /** Output format (default: png). The batch endpoint's enum: no `jpg` alias, no `pdf`. */
+  format?: BatchRenderFormat;
   /** Render quality for raster/JPEG output (0.1–1.0, default: 0.9) */
   quality?: number;
   /** Maximum parallel renders (1–10, default: 5) */
@@ -339,6 +347,8 @@ export interface ListTemplatesOptions {
   limit?: number;
   /** Sort order (default: newest) */
   sort?: 'newest' | 'oldest' | 'name';
+  /** Filter by output format ("image" | "pdf" | "gif") */
+  outputFormat?: string;
 }
 
 /**

@@ -514,3 +514,31 @@ describe('video templates', () => {
     expect(result.previewUrl).toContain('p.png');
   });
 });
+
+describe('timeout semantics', () => {
+  it('a client-side timeout is NOT retried — generation is billed and non-idempotent', async () => {
+    const abortError = new Error('The operation was aborted');
+    abortError.name = 'AbortError';
+    const mockFetch = vi.fn().mockRejectedValue(abortError);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key', retries: 3 });
+    await expect(client.renderHtml({ html: '<div/>' })).rejects.toThrow(TimeoutError);
+    // One attempt only: each retry could bill another server-side render.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('compile-gate errors', () => {
+  it('422 { errors: [strings] } joins into the message — those ARE the fix instructions', async () => {
+    const mockFetch = createMockFetch([
+      { status: 422, body: { errors: ['Import from x not allowed', 'schema missing default'] } },
+    ]);
+    vi.stubGlobal('fetch', mockFetch);
+
+    const client = new Pictify({ apiKey: 'test-key' });
+    await expect(
+      client.createVideoTemplate({ name: 'x', tsx: 'bad' })
+    ).rejects.toThrow(/Import from x not allowed; schema missing default/);
+  });
+});

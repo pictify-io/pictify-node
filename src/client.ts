@@ -327,6 +327,7 @@ export class Pictify {
     if (options.page !== undefined) query.set('page', String(options.page));
     if (options.limit !== undefined) query.set('limit', String(options.limit));
     if (options.sort !== undefined) query.set('sort', options.sort);
+    if (options.outputFormat !== undefined) query.set('outputFormat', options.outputFormat);
     const qs = query.toString();
 
     return this.request<ListTemplatesResult>(`/templates${qs ? `?${qs}` : ''}`, {
@@ -435,9 +436,12 @@ export class Pictify {
       method: 'POST',
       body: {
         prompt: options.prompt,
-        width: options.width,
-        height: options.height,
-        durationSeconds: options.durationSeconds,
+        // Explicit defaults: the documented default is 8s/1080², and leaving
+        // them undefined would silently fall through to different backend
+        // defaults.
+        width: options.width ?? 1080,
+        height: options.height ?? 1080,
+        durationSeconds: options.durationSeconds ?? 8,
         brandColor: options.brandColor,
       },
       timeoutMs: options.timeoutMs ?? 180_000,
@@ -583,14 +587,19 @@ export class Pictify {
 
         return response;
       } catch (error) {
-        if (error instanceof Error) {
-          lastError =
-            error.name === 'AbortError'
-              ? new TimeoutError()
-              : new NetworkError(error.message);
-        } else {
-          lastError = new NetworkError('Request failed');
+        /*
+         * A client-side TIMEOUT is never retried. Generation endpoints are
+         * billed, non-idempotent POSTs, and the server keeps rendering (and
+         * meters the result) after the client aborts — retrying a timed-out
+         * video render can bill the account up to retries+1 times for one
+         * call. A timeout means "still working", not "failed": surface it.
+         * Network errors (connection refused, DNS) stay retryable.
+         */
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new TimeoutError();
         }
+        lastError =
+          error instanceof Error ? new NetworkError(error.message) : new NetworkError('Request failed');
 
         if (attempt < this.retries) {
           await this.sleep(Math.pow(2, attempt) * 1000);
